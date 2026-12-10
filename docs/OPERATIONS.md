@@ -74,6 +74,25 @@ d.prepare("delete from groups where id=?").run(<id>);'
 sudo systemctl start secret-santa
 ```
 
+## Настройки игры, дедлайн и напоминания
+
+Всё доступно из Mini App (блок «Настроить игру») и командами организатора:
+
+```text
+/budget 2000 ₽                  бюджет подарка
+/deadline 31.12.2026 18:00      дедлайн (московское время)
+/deadline -                     снять дедлайн
+/remind                         напомнить тем, у кого нет пожелания
+/exclude @user                  не дарить друг другу (взаимно)
+/kick 2                         исключить участника (до жеребьёвки)
+/leave                          выйти из игры (до жеребьёвки)
+/redraw                         перемешать заново (раз в 10 минут)
+```
+
+Напоминания за 24 и 2 часа до дедлайна рассылаются автоматически и не
+повторяются. Если участник заполнил пожелание, напоминание ему больше не
+приходит.
+
 ## Мониторинг
 
 Минимальный набор:
@@ -82,6 +101,9 @@ sudo systemctl start secret-santa
 # /etc/cron.d/santa-check
 */5 * * * * root curl -fsS --max-time 10 https://santa.example.com/healthz >/dev/null || \
   systemctl restart secret-santa
+
+# /healthz теперь отдаёт ещё uptime, polling и last_poll_at — удобно для графиков
+curl -fsS https://santa.example.com/healthz | jq .
 ```
 
 Лучше — внешний мониторинг (Uptime Kuma, healthchecks.io, Zabbix), который

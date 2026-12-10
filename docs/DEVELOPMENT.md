@@ -27,8 +27,12 @@ node server/index.mjs
 ## Тесты
 
 ```bash
-node --test tests/*.test.mjs
+npm test          # node --test tests/*.test.mjs
+npm run check     # синтаксис всех серверных модулей
 ```
+
+CI (`.github/workflows/ci.yml`) гоняет тесты на Node 24 и собирает Docker-образ
+с проверкой `/healthz`.
 
 Тест поднимает настоящий сервер на отдельном порту с временной БД и проверяет
 контракт API: подпись, просрочку, доступ к чужой игре, минимум участников,
@@ -72,13 +76,16 @@ sudo ./deploy/install.sh --domain santa.example.com \
 
 | Файл | Ответственность |
 |------|-----------------|
-| `server/index.mjs` | HTTP-сервер, авторизация, API, бот |
+| `server/index.mjs` | HTTP-сервер, авторизация, API, бот, graceful shutdown |
+| `server/domain.mjs` | правила игры (состав, жеребьёвка, ограничения, дедлайны) |
 | `server/commands.mjs` | slash-команды бота |
-| `server/db.mjs` | схема и подключение к SQLite |
+| `server/reminders.mjs` | таймер напоминаний |
+| `server/db.mjs` | схема, миграции, подключение к SQLite |
 | `public/app.js` | экраны, вызовы API, `Telegram.WebApp` |
 | `public/style.css` | оформление |
-| `tests/backend.test.mjs` | интеграционные тесты API |
+| `tests/backend.test.mjs` | интеграционные тесты API (живой процесс) |
 | `tests/commands.test.mjs` | тесты команд бота |
+| `tests/domain.test.mjs` | правила игры, миграции, напоминания |
 | `deploy/lib.sh` | общие функции установщика и скриптов |
 | `deploy/install.sh` | установка «под ключ» |
 | `deploy/uninstall.sh` | удаление |
@@ -98,16 +105,20 @@ sudo ./deploy/install.sh --domain santa.example.com \
 
 ## Изменение схемы БД
 
-Схема создаётся через `CREATE TABLE IF NOT EXISTS` при старте. Для новой
-колонки добавьте идемпотентную миграцию рядом с созданием таблиц, например:
+Схема создаётся при старте из `SCHEMA` (`CREATE TABLE/INDEX IF NOT EXISTS`), а
+новые колонки добавляет `migrate()` в `server/db.mjs`:
 
 ```js
-try { db.exec('ALTER TABLE groups ADD COLUMN archived INTEGER NOT NULL DEFAULT 0'); }
-catch (e) { if (!String(e.message).includes('duplicate column')) throw e; }
+const ADDED_COLUMNS = [
+  ['groups', 'archived', 'INTEGER NOT NULL DEFAULT 0'], // [таблица, колонка, DDL]
+];
 ```
 
-Миграция должна безопасно применяться к уже заполненной базе: автообновление
-перезапускает службу без ручных шагов.
+Одна строка в этом массиве — и существующая база обновится при следующем
+запуске (проверка по `PRAGMA table_info`). Ничего вручную запускать не нужно:
+автообновление перезапускает службу. Для новых таблиц достаточно добавить
+`CREATE TABLE IF NOT EXISTS` в `SCHEMA` и тест-миграцию в
+`tests/domain.test.mjs`.
 
 ## Ветки и релизы
 

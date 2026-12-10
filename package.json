@@ -1,0 +1,16 @@
+{
+  "name": "secret-santa",
+  "version": "1.1.0",
+  "description": "Тайный Санта — Telegram-бот и Mini App для обмена подарками",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node server/index.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "check": "node --check server/index.mjs && node --check server/domain.mjs && node --check server/commands.mjs && node --check server/db.mjs && node --check server/reminders.mjs"
+  }
+}

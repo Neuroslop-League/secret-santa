@@ -1,18 +1,37 @@
 // Telegram slash commands — the same game flow as the Mini App, but usable from
 // any chat without opening it.
 //
-// Conversation state (which game you are editing, whether you are waiting for a
-// wish) is kept in memory: during a deployment restart nobody may be halfway
-// through a flow, and every command still works from scratch afterwards. Game
-// data itself always lives in SQLite.
-import { randomBytes, randomInt } from 'node:crypto';
+// All game logic lives in server/domain.mjs; this module only turns messages
+// into domain calls and domain state into Russian replies. Conversation state
+// (which game you are editing, whether a text answer is expected) is kept in
+// memory: after a deployment restart every command still works from scratch.
+import { escapeHtml, identity, REDRAW_COOLDOWN_MS } from './domain.mjs';
 
-const MAX_NAME = 80;
-const MAX_WISH = 1000;
 const MAX_GROUPS_IN_LIST = 20;
-
 // Telegram's own length limits: a message is at most 4096 characters.
 const MAX_MESSAGE = 3900;
+
+export const BOT_COMMANDS = [
+  ['new', 'Создать игру'],
+  ['games', 'Мои игры'],
+  ['game', 'Текущая игра'],
+  ['open', 'Открыть игру'],
+  ['join', 'Присоединиться по ссылке'],
+  ['invite', 'Ссылка-приглашение'],
+  ['wish', 'Пожелание к подарку'],
+  ['name', 'Имя в игре'],
+  ['budget', 'Бюджет игры'],
+  ['deadline', 'Дедлайн игры'],
+  ['draw', 'Провести жеребьёвку'],
+  ['redraw', 'Перемешать заново'],
+  ['who', 'Кому я дарю'],
+  ['leave', 'Покинуть игру'],
+  ['kick', 'Исключить участника'],
+  ['exclude', 'Запретить пару'],
+  ['remind', 'Напомнить о пожеланиях'],
+  ['cancel', 'Отменить действие'],
+  ['help', 'Справка'],
+].map(([command, description]) => ({ command, description }));
 
 export const HELP_TEXT = [
   '🎄 <b>Тайный Санта — команды</b>',
@@ -23,26 +42,27 @@ export const HELP_TEXT = [
   '/join &lt;ссылка или код&gt; — присоединиться',
   '',
   '<b>Внутри игры</b>',
-  '/game — текущая игра: участники и статус',
+  '/game — текущая игра: участники, бюджет, дедлайн',
   '/open — открыть выбранную игру',
   '/wish &lt;текст&gt; — пожелание к подарку',
-  '/wish — очистить пожелание',
+  '/wish — показать, /wish - — очистить',
   '/name &lt;имя&gt; — имя в игре',
   '/invite — ссылка-приглашение',
-  '/draw — провести жеребьёвку (организатор)',
-  '/who — кому я дарю',
+  '/leave — покинуть игру (до жеребьёвки)',
   '',
+  '<b>Для организатора</b>',
+  '/budget &lt;текст&gt; — бюджет подарка',
+  '/deadline &lt;ДД.ММ.ГГГГ ЧЧ:ММ&gt; — дедлайн (МСК)',
+  '/remind — напомнить тем, кто без пожелания',
+  '/exclude &lt;@user&gt; — не дарить друг другу',
+  '/kick &lt;номер|@username|id&gt; — исключить участника',
+  '/draw — провести жеребьёвку',
+  '/redraw — перемешать заново (не чаще раза в 10 минут)',
+  '',
+  '/who — кому я дарю',
   '/cancel — отменить текущее действие',
   '/help — эта справка',
 ].join('\n');
-
-// Buttons that open Mini App deep links (game_<id> / invite token) are added by
-// the caller, which knows the bot username and public URL.
-const escapeHtml = value => String(value ?? '')
-  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-  .replace(/"/g, '&quot;');
-
-const identity = person => person.username ? '@' + person.username : 'ID: ' + person.id;
 
 function truncate(text, limit = MAX_MESSAGE) {
   return text.length <= limit ? text : text.slice(0, limit - 1) + '…';
@@ -51,14 +71,23 @@ function truncate(text, limit = MAX_MESSAGE) {
 // Result of a command: text plus optional inline keyboard.
 const reply = (text, keyboard) => ({ text: truncate(text), keyboard });
 
-export function createCommands({ db, q, all, run, notify, botUsername }) {
-  // userId -> { gameId, awaiting }
+export function createCommands({ domain, botUsername, notify = () => Promise.resolve() }) {
+  const {
+    q,
+    findGame, memberOf, membersOf, gamesOf,
+    createGame, joinByToken, updateProfile,
+    leave, kick, resolveMember,
+    updateDetails, draw: domainDraw, redraw: domainRedraw,
+    addExclusion, removeExclusion, exclusionNames,
+    formatDeadline, parseDeadline,
+  } = domain;
+
+  // userId -> { gameId, awaiting, pending }
   const state = new Map();
   const getState = id => state.get(id) || {};
   const setState = (id, patch) => {
     const next = { ...getState(id), ...patch };
-    if (next.gameId === undefined) delete next.gameId;
-    if (next.awaiting === undefined) delete next.awaiting;
+    for (const key of ['gameId', 'awaiting', 'pending']) if (next[key] === undefined) delete next[key];
     state.set(id, next);
     return next;
   };
@@ -68,32 +97,13 @@ export function createCommands({ db, q, all, run, notify, botUsername }) {
     state.set(id, next);
   };
 
-  const inviteUrl = token => `https://t.me/${botUsername}?startapp=${token}`;
   const appUrl = param => `https://t.me/${botUsername}?startapp=${param}`;
-
-  // The Mini App is the primary interface; every screen offers a way back to it.
   const openButton = (label, param) => (botUsername ? [[{ text: label, url: appUrl(param) }]] : []);
 
-  function upsertUser(chat, fullName) {
-    const id = chat.id;
-    const username = typeof chat.username === 'string' ? chat.username : null;
-    const firstName = String(fullName || chat.first_name || 'Участник').slice(0, 128);
-    run(
-      'INSERT INTO users(id,username,first_name) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET username=excluded.username,first_name=excluded.first_name',
-      id, username, firstName,
-    );
-    return q('SELECT * FROM users WHERE id=?', id);
-  }
+  // Errors from the domain already carry a human message in Russian. Commands
+  // may add a friendlier hint for the cases users actually hit.
+  const fail = (err, hints = {}) => reply(escapeHtml(hints[err.status] || err.message || 'Что-то пошло не так'));
 
-  const memberOf = (gameId, userId) => q('SELECT * FROM members WHERE group_id=? AND user_id=?', gameId, userId);
-  const findGame = gameId => q('SELECT * FROM groups WHERE id=?', gameId);
-  const gamesOf = userId => all(
-    'SELECT g.* FROM groups g JOIN members m ON m.group_id=g.id WHERE m.user_id=? ORDER BY g.id DESC',
-    userId,
-  );
-
-  // Resolve "the game this user is talking about": the selected one, otherwise
-  // the newest game the user belongs to.
   function currentGame(userId) {
     const selected = getState(userId).gameId;
     if (selected !== undefined) {
@@ -111,16 +121,23 @@ export function createCommands({ db, q, all, run, notify, botUsername }) {
     return { game };
   }
 
-  // A compact, copy-pasteable game card.
+  function detailsLines(game, members) {
+    const lines = [];
+    const filled = members.filter(member => member.wish.trim()).length;
+    lines.push(`<b>Бюджет</b>: ${game.budget ? escapeHtml(game.budget) : 'не задан'}`);
+    lines.push(`<b>Дедлайн</b>: ${game.deadline_at ? escapeHtml(formatDeadline(game.deadline_at)) + ' МСК' : 'не задан'}`);
+    if (!game.started) lines.push(`<b>Пожелания</b>: ${filled} из ${members.length}`);
+    return lines;
+  }
+
   function gameCard(game, userId) {
-    const members = all(
-      'SELECT u.id, u.username, m.name, m.wish, m.recipient_id FROM members m JOIN users u ON u.id=m.user_id WHERE m.group_id=? ORDER BY m.rowid',
-      game.id,
-    );
-    const mine = members.find(m => m.id === userId);
+    const members = membersOf(game.id);
+    const mine = members.find(member => member.id === userId);
     const lines = [
       `🎁 <b>${escapeHtml(game.name)}</b>`,
       game.started ? 'Статус: игра началась' : 'Статус: собираем участников',
+      '',
+      ...detailsLines(game, members),
       '',
       `<b>Участники (${members.length})</b>`,
     ];
@@ -128,30 +145,33 @@ export function createCommands({ db, q, all, run, notify, botUsername }) {
       const badges = [];
       if (member.id === game.owner_id) badges.push('организатор');
       if (member.id === userId) badges.push('вы');
-      const card = member.wish ? ' ✎' : '';
-      lines.push(`• ${escapeHtml(member.name)}${card}${badges.length ? ' — ' + badges.join(', ') : ''}`);
+      const wishMark = member.wish ? ' ✎' : '';
+      lines.push(`• ${escapeHtml(member.name)}${wishMark}${badges.length ? ' — ' + badges.join(', ') : ''}`);
     }
-    if (mine && mine.wish) {
-      lines.push('', `<b>Ваше пожелание</b>`, escapeHtml(mine.wish));
-    }
+    if (mine && mine.wish) lines.push('', '<b>Ваше пожелание</b>', escapeHtml(mine.wish));
     if (game.started) {
-      const recipient = mine?.recipient_id ? members.find(m => m.id === mine.recipient_id) : null;
+      const recipient = mine?.recipient_id ? members.find(member => member.id === mine.recipient_id) : null;
       lines.push('');
       if (recipient) {
         lines.push(`<b>Вы дарите</b>: ${escapeHtml(recipient.name)} (${escapeHtml(identity(recipient))})`);
         lines.push(recipient.wish ? `Пожелание: ${escapeHtml(recipient.wish)}` : 'Пожелание: пока нет');
       } else {
-        // Someone can join between draw attempts only by being in the group, so
-        // this case is rare — but never print an empty "you gift" line.
         lines.push('Ваш получатель не найден. Проверьте игру в приложении.');
       }
     } else {
-      lines.push('', 'Не забудьте заполнить пожелание: /wish &lt;текст&gt;');
+      lines.push('', 'Пожелание к подарку: /wish &lt;текст&gt;');
       lines.push(game.owner_id === userId
         ? 'Когда все соберутся: /draw'
         : 'Ждём, когда организатор проведёт жеребьёвку.');
     }
-    const keyboard = openButton('Открыть в приложении', 'group_' + game.id);
+    const keyboard = [...openButton('Открыть в приложении', 'group_' + game.id)];
+    if (game.owner_id === userId && !game.started) {
+      keyboard.push([{ text: 'Напомнить о пожеланиях', callback_data: 'r:' + game.id }]);
+      keyboard.push([{ text: 'Ограничения пар', callback_data: 'x:' + game.id }]);
+    }
+    if (game.owner_id === userId && game.started) {
+      keyboard.push([{ text: '🔄 Перемешать заново', callback_data: 'rd:' + game.id }]);
+    }
     return reply(lines.join('\n'), keyboard);
   }
 
@@ -174,68 +194,28 @@ export function createCommands({ db, q, all, run, notify, botUsername }) {
     return reply(lines.join('\n'), keyboard.length ? keyboard : undefined);
   }
 
-  function requireOwner(game, userId) {
-    if (game.owner_id !== userId) {
-      return 'Жеребьёвку проводит только организатор игры.';
-    }
-    return null;
+  function ownerRequired(game, userId) {
+    if (game.owner_id !== userId) throw Object.assign(new Error('Действие доступно только организатору'), { status: 403 });
   }
 
-  function draw(userId) {
+  // Shared by /draw, /redraw and their confirmation buttons.
+  function runDraw(userId) {
     const { game, error } = requireGame(userId);
-    if (error) return { text: error };
-    const denied = requireOwner(game, userId);
-    if (denied) return { text: denied };
-    if (game.started) return { text: 'Жеребьёвка в этой игре уже проведена.' };
-    const ids = all('SELECT user_id FROM members WHERE group_id=?', game.id).map(row => row.user_id);
-    if (ids.length < 2) return { text: 'Нужно как минимум два участника. Позовите друзей: /invite' };
-
-    // Same cryptographically shuffled cycle as the Mini App's draw endpoint.
-    for (let i = ids.length - 1; i > 0; i -= 1) {
-      const j = randomInt(i + 1);
-      [ids[i], ids[j]] = [ids[j], ids[i]];
-    }
-    db.exec('BEGIN IMMEDIATE');
+    if (error) return reply(error);
     try {
-      const changed = run('UPDATE groups SET started=1 WHERE id=? AND started=0', game.id);
-      if (changed.changes !== 1) {
-        db.exec('ROLLBACK');
-        return { text: 'Жеребьёвка уже проведена.' };
-      }
-      ids.forEach((memberId, index) => {
-        run(
-          'UPDATE members SET recipient_id=? WHERE group_id=? AND user_id=?',
-          ids[(index + 1) % ids.length], game.id, memberId,
-        );
-      });
-      db.exec('COMMIT');
+      domainDraw(game.id, userId, { notify: domainNotify });
     } catch (err) {
-      db.exec('ROLLBACK');
-      throw err;
+      return fail(err, { 409: game.started ? 'Жеребьёвка в этой игре уже проведена.' : undefined });
     }
-
-    const drawn = findGame(game.id);
-    // Notify everyone in the background; a failed message must not undo the draw.
-    for (const memberId of ids) {
-      notify(memberId, [
-        `🎁 Жеребьёвка в игре «${game.name}» состоялась!`,
-        'Узнать получателя: /who',
-      ].join('\n'), openButton('Открыть в приложении', 'group_' + game.id)).catch(() => {});
-    }
-    return gameCard(drawn, userId);
+    return gameCard(findGame(game.id), userId);
   }
 
-  // --- Free-text steps -------------------------------------------------------
-  function awaitingWish(userId) {
-    setState(userId, { awaiting: 'wish' });
-    return { text: 'Отправьте одним сообщением пожелание к подарку (до 1000 символов).\n\nОтмена: /cancel' };
-  }
+  // Outgoing messages (notifications to members) go through the caller's helper.
+  const domainNotify = notify;
 
-  // --- Command implementations ----------------------------------------------
+  // --- Handlers --------------------------------------------------------------
   const handlers = {
     start(userId, user, args) {
-      // Deep links arrive as "/start <payload>" even in chats (t.me/bot?start=…).
-      // The Mini App uses the same start_param, so both forms are understood.
       if (args[0] && /^group_\d+$/.test(args[0])) return handlers.open(userId, user, [args[0].slice(6)]);
       if (args[0]) return handlers.join(userId, user, args);
       return {
@@ -259,12 +239,9 @@ export function createCommands({ db, q, all, run, notify, botUsername }) {
       return { text: HELP_TEXT };
     },
 
-    new(userId, user) {
-      // The next message becomes the game name; any command cancels it.
+    new(userId) {
       setState(userId, { awaiting: 'new' });
-      return {
-        text: 'Как назовём игру? Отправьте название одним сообщением (до 80 символов).\n\nОтмена: /cancel',
-      };
+      return { text: 'Как назовём игру? Отправьте название одним сообщением (до 80 символов).\n\nОтмена: /cancel' };
     },
 
     games(userId) {
@@ -272,20 +249,15 @@ export function createCommands({ db, q, all, run, notify, botUsername }) {
     },
 
     open(userId, user, args) {
-      // Accept "group_5" as well, so a link copied from the Mini App works.
       if (args[0] && /^group_\d+$/.test(args[0])) args = [args[0].slice(6)];
       const games = gamesOf(userId);
       if (games.length === 0) return { text: 'Пока нет игр. Создайте: /new' };
       if (!args[0]) {
-        // "/open" without an argument selects the newest game and shows it.
         setState(userId, { gameId: games[0].id });
         return gameCard(games[0], userId);
       }
       const wanted = args[0].trim();
-      // Resolution order: exact game id (deep links, buttons), then the number
-      // from /games, then the title. Id first keeps "group_5" unambiguous even
-      // when the list is ordered differently.
-      const game = /^\d+$/.test(wanted) && games.find(item => item.id === Number(wanted))
+      const game = (/^\d+$/.test(wanted) && games.find(item => item.id === Number(wanted)))
         || games.find((item, index) => String(index + 1) === wanted)
         || games.find(item => item.name.trim().toLowerCase() === wanted.toLowerCase());
       if (!game) return { text: `Игра «${escapeHtml(wanted)}» не найдена. Список: /games` };
@@ -295,44 +267,43 @@ export function createCommands({ db, q, all, run, notify, botUsername }) {
 
     game(userId) {
       const { game, error } = requireGame(userId);
-      if (error) return { text: error };
-      return gameCard(game, userId);
+      return error ? reply(error) : gameCard(game, userId);
     },
 
     join(userId, user, args) {
       const raw = args.join(' ').trim();
       if (!raw) return { text: 'Пришлите ссылку-приглашение или код:\n/join https://t.me/бот?startapp=КОД' };
-      // Accept a full t.me link, a bare token, or "startapp=<token>".
       let token = raw;
       const match = raw.match(/(?:startapp|start)=([A-Za-z0-9_-]+)/);
       if (match) token = match[1];
       token = token.split(/\s+/)[0].slice(0, 64);
-      const game = q('SELECT * FROM groups WHERE invite_token=?', token);
-      if (!game) return { text: 'Приглашение недействительно. Проверьте ссылку.' };
-      if (game.started && !memberOf(game.id, userId)) return { text: 'Эта игра уже началась — присоединиться нельзя.' };
-      const existing = memberOf(game.id, userId);
-      if (!existing) {
-        run('INSERT INTO members(group_id,user_id,name) VALUES(?,?,?)', game.id, userId, user.name.slice(0, MAX_NAME));
+      let result;
+      try {
+        result = joinByToken(userId, user.name, token);
+      } catch (err) {
+        return fail(err, { 404: 'Приглашение недействительно. Проверьте ссылку.' });
       }
-      setState(userId, { gameId: game.id });
-      const head = existing ? 'Вы уже в этой игре.' : `Вы присоединились к игре «${escapeHtml(game.name)}».`;
+      setState(userId, { gameId: result.game.id });
+      const head = result.joined
+        ? `Вы присоединились к игре «${escapeHtml(result.game.name)}».`
+        : 'Вы уже в этой игре.';
       return {
         text: [
           head,
           '',
-          game.started
+          result.game.started
             ? 'Игра уже началась — ваш получатель: /who'
-            : (game.owner_id === userId ? 'Вы организатор. Когда все соберутся: /draw' : 'Ждём организатора. Пожелание: /wish'),
+            : (result.game.owner_id === userId ? 'Вы организатор. Когда все соберутся: /draw' : 'Ждём организатора. Пожелание: /wish'),
           '',
           'Пожелание к подарку: /wish',
         ].join('\n'),
-        keyboard: openButton('Открыть в приложении', 'group_' + game.id),
+        keyboard: openButton('Открыть в приложении', 'group_' + result.game.id),
       };
     },
 
     invite(userId) {
       const { game, error } = requireGame(userId);
-      if (error) return { text: error };
+      if (error) return reply(error);
       if (game.started) return { text: 'Игра уже началась, новые участники не нужны.' };
       return {
         text: [
@@ -347,56 +318,196 @@ export function createCommands({ db, q, all, run, notify, botUsername }) {
     },
 
     wish(userId, user, args) {
+      const { game, error } = requireGame(userId);
+      if (error) return reply(error);
+      const mine = memberOf(game.id, userId);
+      if (!mine) return { text: 'Вы не участник этой игры.' };
       if (args.length === 0) {
-        // "/wish" — show the current wish; "/wish -" or "/wish clear" clears it.
-        const { game, error } = requireGame(userId);
-        if (error) return { text: error };
-        const mine = memberOf(game.id, userId);
-        if (!mine) return { text: 'Вы не участник этой игры.' };
         return {
           text: mine.wish
             ? `Ваше пожелание в игре «${escapeHtml(game.name)}»:\n\n${escapeHtml(mine.wish)}\n\nИзменить: /wish новый текст\nОчистить: /wish -`
             : 'Пожелание пока не задано. Отправьте: /wish люблю чай и книги',
         };
       }
-      const { game, error } = requireGame(userId);
-      if (error) return { text: error };
-      const mine = memberOf(game.id, userId);
-      if (!mine) return { text: 'Вы не участник этой игры.' };
       const text = args.join(' ').trim();
       if (['-', 'clear', 'очистить', 'удалить'].includes(text.toLowerCase())) {
-        run('UPDATE members SET wish=? WHERE group_id=? AND user_id=?', '', game.id, userId);
+        updateProfile(game.id, userId, { wish: '' });
         return { text: 'Пожелание очищено.' };
       }
-      if (text.length > MAX_WISH) return { text: `Слишком длинно: ${text.length} из ${MAX_WISH} символов.` };
-      run('UPDATE members SET wish=? WHERE group_id=? AND user_id=?', text, game.id, userId);
+      try { updateProfile(game.id, userId, { wish: text }); } catch (err) { return fail(err); }
       return { text: `Пожелание сохранено: ${escapeHtml(text)}` };
     },
 
     name(userId, user, args) {
       const { game, error } = requireGame(userId);
-      if (error) return { text: error };
+      if (error) return reply(error);
       const mine = memberOf(game.id, userId);
       if (!mine) return { text: 'Вы не участник этой игры.' };
       const text = args.join(' ').trim();
       if (!text) return { text: `Сейчас вас зовут «${escapeHtml(mine.name)}».\nИзменить: /name новое имя` };
-      if (text.length > MAX_NAME) return { text: `Слишком длинно: ${text.length} из ${MAX_NAME} символов.` };
-      run('UPDATE members SET name=? WHERE group_id=? AND user_id=?', text, game.id, userId);
+      try { updateProfile(game.id, userId, { name: text }); } catch (err) { return fail(err); }
       return { text: `В игре «${escapeHtml(game.name)}» вас теперь зовут «${escapeHtml(text)}».` };
     },
 
+    budget(userId, user, args) {
+      const { game, error } = requireGame(userId);
+      if (error) return reply(error);
+      if (args.length === 0) {
+        return { text: game.budget ? `Бюджет игры: ${escapeHtml(game.budget)}` : 'Бюджет не задан. Установить: /budget 2000 ₽' };
+      }
+      try {
+        ownerRequired(game, userId);
+        updateDetails(game.id, userId, { budget: args.join(' ') });
+      } catch (err) { return fail(err); }
+      return { text: `Бюджет игры: ${escapeHtml(args.join(' ').trim())}` };
+    },
+
+    deadline(userId, user, args) {
+      const { game, error } = requireGame(userId);
+      if (error) return reply(error);
+      if (args.length === 0) {
+        return {
+          text: game.deadline_at
+            ? `Дедлайн: ${escapeHtml(formatDeadline(game.deadline_at))} МСК\nИзменить: /deadline ДД.ММ.ГГГГ ЧЧ:ММ\nСнять: /deadline -`
+            : 'Дедлайн не задан. Указать: /deadline 31.12.2026 18:00 (время московское)',
+        };
+      }
+      const raw = args.join(' ').trim();
+      if (raw === '-') {
+        try { ownerRequired(game, userId); updateDetails(game.id, userId, { deadline_at: null }); } catch (err) { return fail(err); }
+        return { text: 'Дедлайн снят.' };
+      }
+      let deadline;
+      try { deadline = parseDeadline(raw); } catch (err) { return fail(err); }
+      try { ownerRequired(game, userId); updateDetails(game.id, userId, { deadline_at: deadline }); } catch (err) { return fail(err); }
+      return { text: `Дедлайн: ${escapeHtml(formatDeadline(deadline))} МСК. Напомню участникам за 24 часа и за 2 часа.` };
+    },
+
+    remind(userId) {
+      const { game, error } = requireGame(userId);
+      if (error) return reply(error);
+      try { ownerRequired(game, userId); } catch (err) { return fail(err); }
+      if (game.started) return { text: 'Игра уже началась — напоминать не о чем.' };
+      const missing = membersOf(game.id).filter(member => !member.wish.trim());
+      if (missing.length === 0) return { text: 'У всех участников уже есть пожелания.' };
+      for (const member of missing) {
+        domainNotify(member.id,
+          `🔔 Напоминание из игры «${escapeHtml(game.name)}»: заполните пожелание к подарку.\n\nЭто можно сделать здесь: /wish или в приложении.`,
+          openButton('Открыть в приложении', 'group_' + game.id)).catch(() => {});
+      }
+      return { text: `Напоминание отправлено: ${missing.length} из ${membersOf(game.id).length}.` };
+    },
+
+    exclude(userId, user, args) {
+      const { game, error } = requireGame(userId);
+      if (error) return reply(error);
+      try { ownerRequired(game, userId); } catch (err) { return fail(err); }
+      const pairs = exclusionNames(game.id);
+      if (args.length === 0) {
+        if (pairs.length === 0) {
+          return { text: 'Ограничений нет.\n\nДобавить: /exclude @user — эта пара не будет дарить друг другу.\nСнять: /exclude - @user' };
+        }
+        return {
+          text: [
+            '<b>Ограничения пар</b>',
+            ...pairs.map(({ a, b }) => `• ${escapeHtml(a.name)} ⇄ ${escapeHtml(b.name)}`),
+            '',
+            'Добавить: /exclude @user, снять: /exclude - @user',
+          ].join('\n'),
+        };
+      }
+      const removing = args[0] === '-' || args[0].toLowerCase() === 'remove';
+      const targetArg = removing ? args.slice(1).join(' ') : args.join(' ');
+      const target = resolveMember(game.id, targetArg);
+      if (!target) return { text: `Участник «${escapeHtml(targetArg)}» не найден. Список: /game` };
+      try {
+        if (removing) removeExclusion(game.id, userId, target.id);
+        else addExclusion(game.id, userId, target.id);
+      } catch (err) { return fail(err); }
+      return {
+        text: removing
+          ? `Ограничение снято: ${escapeHtml(target.name)}.`
+          : `Готово: вы и ${escapeHtml(target.name)} не дарите друг другу.`,
+      };
+    },
+
+    kick(userId, user, args) {
+      const { game, error } = requireGame(userId);
+      if (error) return reply(error);
+      const raw = args.join(' ').trim();
+      const memberList = membersOf(game.id);
+      const numbered = memberList.map((member, index) => `${index + 1}. ${escapeHtml(member.name)}${member.username ? ' (@' + escapeHtml(member.username) + ')' : ''}`);
+      if (!raw) {
+        return {
+          text: [
+            'Кого исключить? Укажите номер, @username или Telegram ID:',
+            '',
+            ...numbered,
+            '',
+            'Пример: /kick 2',
+          ].join('\n'),
+        };
+      }
+      const target = resolveMember(game.id, raw);
+      if (!target) return { text: `Участник «${escapeHtml(raw)}» не найден.\n\n${numbered.join('\n')}` };
+      if (target.id === userId) return { text: 'Себя исключить нельзя. Чтобы выйти из игры: /leave' };
+      try { kick(game.id, userId, target.id, { notify: domainNotify }); } catch (err) { return fail(err); }
+      return { text: `Участник ${escapeHtml(target.name)} исключён из игры.` };
+    },
+
+    leave(userId) {
+      const { game, error } = requireGame(userId);
+      if (error) return reply(error);
+      const others = membersOf(game.id).filter(member => member.id !== userId);
+      // Confirmation keeps an accidental /leave from losing the game.
+      setState(userId, { pending: { action: 'leave', gameId: game.id } });
+      return {
+        text: others.length === 0
+          ? `Вы последний участник игры «${escapeHtml(game.name)}» — она будет удалена.`
+          : `Покинуть игру «${escapeHtml(game.name)}»?${game.owner_id === userId ? '\nВы организатор: права перейдут следующему участнику.' : ''}`,
+        keyboard: [[
+          { text: 'Да, покинуть', callback_data: 'lv:' + game.id },
+          { text: 'Остаться', callback_data: 'no' },
+        ]],
+      };
+    },
+
     draw(userId) {
-      return draw(userId);
+      return runDraw(userId);
+    },
+
+    redraw(userId) {
+      const { game, error } = requireGame(userId);
+      if (error) return reply(error);
+      try { ownerRequired(game, userId); } catch (err) { return fail(err); }
+      if (!game.started) return { text: 'Жеребьёвка ещё не проведена. Начать: /draw' };
+      // Measure against the game clock, which is what the domain throttles on.
+      const drawnAt = (game.drawn_at ?? 0) * 1000;
+      const leftMs = REDRAW_COOLDOWN_MS - (domain.nowMs() - drawnAt);
+      if (drawnAt && leftMs > 0) {
+        // Cooldown counts from the last draw, including the very first one.
+        return { text: `Повторная жеребьёвка возможна через ${Math.ceil(leftMs / 60000)} мин.` };
+      }
+      setState(userId, { pending: { action: 'redraw', gameId: game.id } });
+      return {
+        text: `Перемешать участников игры «${escapeHtml(game.name)}» заново?\nВсе получат новое уведомление.`,
+        keyboard: [[
+          { text: 'Да, перемешать заново', callback_data: 'rd:' + game.id },
+          { text: 'Отмена', callback_data: 'no' },
+        ]],
+      };
     },
 
     who(userId) {
       const { game, error } = requireGame(userId);
-      if (error) return { text: error };
+      if (error) return reply(error);
       if (!game.started) {
         return { text: 'Жеребьёвка ещё не проведена. ' + (game.owner_id === userId ? 'Начать: /draw' : 'Подождите организатора.') };
       }
       const mine = memberOf(game.id, userId);
-      const recipient = mine?.recipient_id ? q('SELECT u.id, u.username, m.name, m.wish FROM members m JOIN users u ON u.id=m.user_id WHERE m.group_id=? AND m.user_id=?', game.id, mine.recipient_id) : null;
+      const recipient = mine?.recipient_id
+        ? q('SELECT u.id, u.username, m.name, m.wish FROM members m JOIN users u ON u.id=m.user_id WHERE m.group_id=? AND m.user_id=?', game.id, mine.recipient_id)
+        : null;
       if (!recipient) return { text: 'Получатель ещё не назначен. Проверьте игру: /game' };
       return {
         text: [
@@ -412,98 +523,101 @@ export function createCommands({ db, q, all, run, notify, botUsername }) {
     },
 
     cancel(userId) {
-      const had = getState(userId).awaiting;
-      clearState(userId, 'awaiting');
+      const had = getState(userId).awaiting || getState(userId).pending;
+      clearState(userId, 'awaiting', 'pending');
       return { text: had ? 'Действие отменено.' : 'Нечего отменять.' };
     },
   };
 
-  // Commands that are meaningful in the middle of another step as well.
   const ALWAYS_ALLOWED = new Set(['cancel', 'help', 'start']);
 
-  // Commands may run before the Mini App ever saw this user, so make sure the
-  // foreign keys behind groups/members always resolve. Idempotent by design.
-  function ensureUser(user) {
-    run(
-      'INSERT INTO users(id,username,first_name) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET username=excluded.username,first_name=excluded.first_name',
-      user.id, user.username ?? null, String(user.name || 'Участник').slice(0, 128),
-    );
-  }
-
-  // handleText(user, text) -> { text, keyboard } | null
-  // `user` is { id, name, username } resolved by the caller. Returning null
-  // means "not handled here", which lets the caller decide what to do next.
   function handleText(user, text) {
     const trimmed = String(text || '').trim();
     if (!trimmed) return null;
-    ensureUser(user);
     const isCommand = trimmed.startsWith('/');
 
     if (!isCommand) {
       const { awaiting } = getState(user.id);
       if (awaiting === 'new') {
         clearState(user.id, 'awaiting');
-        return create(user.id, user, trimmed);
-      }
-      if (awaiting === 'wish') {
-        clearState(user.id, 'awaiting');
-        return handlers.wish(user.id, user, [trimmed]);
+        try { return created(user.id, user, trimmed); } catch (err) { return fail(err); }
       }
       return null;
     }
 
-    // "/wish@some_bot аргумент" — strip the bot mention.
     const [head, ...rest] = trimmed.slice(1).split(/\s+/);
     const [command] = head.split('@');
     if (!ALWAYS_ALLOWED.has(command)) clearState(user.id, 'awaiting');
     const handler = handlers[command];
-    if (!handler) {
-      return { text: `Неизвестная команда: /${command}\n\nСправка: /help` };
-    }
+    if (!handler) return { text: `Неизвестная команда: /${command}\n\nСправка: /help` };
     return handler(user.id, user, rest);
   }
 
-  function create(userId, user, name) {
-    const clean = String(name).trim();
-    if (!clean) return { text: 'Название не может быть пустым. Отправьте текст: /new' };
-    if (clean.length > MAX_NAME) return { text: `Слишком длинное название: ${clean.length} из ${MAX_NAME} символов.` };
-    // 18 random bytes -> 24 base64url characters, same shape as the API's tokens.
-    const invite = randomBytes(18).toString('base64url');
-    db.exec('BEGIN IMMEDIATE');
-    let gameId;
-    try {
-      gameId = Number(run('INSERT INTO groups(name,owner_id,invite_token) VALUES(?,?,?)', clean, userId, invite).lastInsertRowid);
-      run('INSERT INTO members(group_id,user_id,name) VALUES(?,?,?)', gameId, userId, user.name.slice(0, MAX_NAME));
-      db.exec('COMMIT');
-    } catch (err) {
-      db.exec('ROLLBACK');
-      throw err;
-    }
-    setState(userId, { gameId });
-    const game = findGame(gameId);
+  function created(userId, user, name) {
+    const game = createGame(userId, user.name, name);
+    setState(userId, { gameId: game.id });
     return {
       text: [
-        `Игра «${escapeHtml(clean)}» создана.`,
+        `Игра «${escapeHtml(game.name)}» создана.`,
         '',
         'Дальше:',
-        `/invite — позвать участников`,
-        `/wish — рассказать о пожеланиях`,
-        `/draw — провести жеребьёвку (когда соберутся все)`,
+        '/invite — позвать участников',
+        '/wish — рассказать о пожеланиях',
+        '/budget 2000 ₽ — задать бюджет',
+        '/deadline 31.12.2026 18:00 — задать дедлайн',
+        '/draw — провести жеребьёвку (когда соберутся все)',
       ].join('\n'),
-      keyboard: openButton('Открыть в приложении', 'group_' + gameId),
+      keyboard: openButton('Открыть в приложении', 'group_' + game.id),
       game: game.id,
     };
   }
 
-  // Callback buttons carry "g:<id>" — selecting a game from the list.
+  // Inline buttons: game selection, confirmations, reminders, exclusions.
   function handleCallback(user, data) {
-    ensureUser(user);
-    const match = /^g:(\d+)$/.exec(String(data || ''));
-    if (!match) return null;
-    const game = findGame(Number(match[1]));
-    if (!game || !memberOf(game.id, user.id)) return { text: 'Игра не найдена.' };
-    setState(user.id, { gameId: game.id });
-    return gameCard(game, user.id);
+    const payload = String(data || '');
+    if (payload === 'no') return { text: 'Хорошо, ничего не меняю.' };
+    let match = /^g:(\d+)$/.exec(payload);
+    if (match) {
+      const game = findGame(Number(match[1]));
+      if (!game || !memberOf(game.id, user.id)) return { text: 'Игра не найдена.' };
+      setState(user.id, { gameId: game.id });
+      return gameCard(game, user.id);
+    }
+    match = /^lv:(\d+)$/.exec(payload);
+    if (match) {
+      const gameId = Number(match[1]);
+      clearState(user.id, 'pending');
+      try {
+        const result = leave(gameId, user.id);
+        if (result.deleted) {
+          clearState(user.id, 'gameId');
+          return { text: 'Вы вышли из игры. Игра удалена — в ней не осталось участников.' };
+        }
+        const handOver = result.owner_id && result.owner_id !== user.id;
+        const newOwner = handOver ? membersOf(result.game.id).find(member => member.id === result.owner_id) : null;
+        return {
+          text: [
+            `Вы покинули игру «${escapeHtml(result.game.name)}».`,
+            newOwner ? `Организатором стал ${escapeHtml(newOwner.name)}.` : '',
+          ].filter(Boolean).join(''),
+        };
+      } catch (err) { return fail(err); }
+    }
+    match = /^rd:(\d+)$/.exec(payload);
+    if (match) {
+      const game = findGame(Number(match[1]));
+      if (!game) return { text: 'Игра не найдена.' };
+      clearState(user.id, 'pending');
+      try {
+        domainRedraw(game.id, user.id, { notify: domainNotify });
+      } catch (err) { return fail(err); }
+      return gameCard(findGame(game.id), user.id);
+    }
+    match = /^r:(\d+)$/.exec(payload);
+    if (match) return handlers.remind(user.id);
+    match = /^x:(\d+)$/.exec(payload);
+    if (match) return handlers.exclude(user.id, user, []);
+    return null;
   }
 
   return {

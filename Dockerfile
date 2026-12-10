@@ -8,6 +8,7 @@ ENV NODE_ENV=production \
     DATABASE_PATH=/data/santa.sqlite \
     BOT_POLLING=true
 
+COPY package.json ./
 COPY server ./server
 COPY public ./public
 # Deployment helpers stay available for ad-hoc snapshots inside the container:

@@ -1,0 +1,204 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { openDatabase, migrate } from '../server/db.mjs';
+import { createDomain } from '../server/domain.mjs';
+
+// Domain-level tests run against an in-memory database with a controllable clock.
+async function fresh() {
+  const handle = await openDatabase(':memory:');
+  const clock = { now: Date.UTC(2026, 11, 1, 12, 0) }; // 01.12.2026 15:00 MSK
+  const domain = createDomain({ db: handle.db, q: handle.q, all: handle.all, run: handle.run, now: () => clock.now });
+  const user = (id, name, username = null) => {
+    handle.run('INSERT OR IGNORE INTO users(id,username,first_name) VALUES(?,?,?)', id, username, name);
+    return { id, name, username };
+  };
+  return { handle, domain, clock, user };
+}
+
+test('exclusions are stored once per pair and block the draw', async () => {
+  const { handle, domain, user } = await fresh();
+  for (const id of [1, 2, 3, 4]) user(id, String(id), `u${id}`);
+  const game = domain.createGame(1, 'A', 'Игра');
+  for (const id of [2, 3, 4]) domain.addMember(game.id, id, String(id));
+
+  domain.addExclusion(game.id, 1, 2);
+  domain.addExclusion(game.id, 1, 2); // idempotent
+  const rows = handle.all('SELECT * FROM exclusions WHERE group_id=?', game.id);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].user_id, 1, 'stored with the smaller id first');
+  assert.equal(rows[0].excluded_user_id, 2);
+
+  // With four players a cycle avoiding the banned pair always exists
+  // (with three it could not: 1 <-> 2 is then unavoidable).
+  domain.draw(game.id, 1, {});
+  const rowsAfter = handle.all('SELECT user_id, recipient_id FROM members WHERE group_id=?', game.id);
+  const pairs = rowsAfter.map(row => `${row.user_id}:${row.recipient_id}`);
+  assert.ok(!pairs.includes('1:2'), 'the banned pair does not gift each other');
+  assert.ok(!pairs.includes('2:1'));
+  assert.equal(new Set(rowsAfter.map(row => row.recipient_id)).size, 4, 'everyone receives exactly once');
+  for (const row of rowsAfter) assert.notEqual(row.user_id, row.recipient_id);
+});
+
+test('impossible constraints fail cleanly and change nothing', async () => {
+  const { handle, domain, user } = await fresh();
+  user(1, 'A'); user(2, 'B');
+  const game = domain.createGame(1, 'A', 'Пара');
+  domain.addMember(game.id, 2, 'B');
+  domain.addExclusion(game.id, 1, 2);
+
+  assert.throws(() => domain.draw(game.id, 1, {}), /Ограничения несовместимы/);
+  const after = domain.findGame(game.id);
+  assert.equal(after.started, 0, 'the game is untouched');
+  assert.equal(after.drawn_at, null);
+  assert.deepEqual(
+    handle.all('SELECT recipient_id FROM members WHERE group_id=?', game.id).map(row => row.recipient_id),
+    [null, null],
+  );
+});
+
+test('draw notifications escape user text', async () => {
+  const { domain, user } = await fresh();
+  user(1, 'A'); user(2, 'B');
+  const game = domain.createGame(1, 'A', 'Опасный <b> & "название"');
+  domain.addMember(game.id, 2, 'B');
+  const sent = [];
+  domain.draw(game.id, 1, { notify: (chatId, text) => { sent.push(text); return Promise.resolve(); } });
+  assert.equal(sent.length, 2);
+  for (const text of sent) {
+    assert.ok(text.includes('&lt;b&gt;'), 'tag is escaped');
+    assert.ok(text.includes('&amp;'), 'ampersand is escaped');
+    assert.ok(!text.includes('<b>'), 'no raw tag survives');
+  }
+});
+
+test('deadline parsing uses Europe/Moscow and rejects impossible dates', async () => {
+  const { domain } = await fresh();
+  assert.equal(domain.parseDeadline('31.12.2026 18:00'), Date.UTC(2026, 11, 31, 15, 0) / 1000);
+  assert.equal(domain.formatDeadline(domain.parseDeadline('31.12.2026 18:00')), '31.12.2026 18:00');
+  assert.equal(domain.formatDeadline(domain.parseDeadline('01.01.2027')), '01.01.2027 00:00');
+  assert.throws(() => domain.parseDeadline('32.01.2027 10:00'), /не существует/);
+  assert.throws(() => domain.parseDeadline('2027-01-01'), /Формат/);
+  assert.throws(() => domain.parseDeadline('01.01.2027 25:00'), /не существует/);
+});
+
+test('deadline reminders are sent once per stage and never after the draw', async () => {
+  const { handle, domain, clock, user } = await fresh();
+  user(1, 'A'); user(2, 'B'); user(3, 'C');
+  const game = domain.createGame(1, 'A', 'Напоминания');
+  domain.addMember(game.id, 2, 'B');
+  domain.addMember(game.id, 3, 'C');
+  domain.updateDetails(game.id, 1, { deadline_at: Math.floor(clock.now / 1000) + 30 * 3600 });
+  // Only B has a wish; A and C are missing it.
+  domain.updateProfile(game.id, 2, { wish: 'Книга' });
+
+  const sent = [];
+  const notify = (chatId, text, keyboard, meta) => { sent.push({ chatId, meta }); return Promise.resolve(); };
+
+  // 30 hours before the deadline: nothing is due yet.
+  assert.equal(domain.runReminders(notify), 0);
+
+  // 23 hours before: the 24-hour reminder goes to everyone without a wish.
+  clock.now += 7 * 3600 * 1000;
+  assert.equal(domain.runReminders(notify), 2);
+  assert.deepEqual(sent.map(item => item.chatId).sort(), [1, 3]);
+  assert.ok(sent.every(item => item.meta.label === 'reminder'));
+
+  // Running again in the same stage sends nothing new.
+  assert.equal(domain.runReminders(notify), 0);
+
+  // 1 hour before: the 2-hour reminder is a new stage, sent once.
+  clock.now += 22 * 3600 * 1000;
+  assert.equal(domain.runReminders(notify), 2);
+  assert.equal(domain.runReminders(notify), 0);
+  assert.equal(handle.all('SELECT count(*) c FROM reminders')[0].c, 4);
+
+  // A member filling the wish afterwards receives no further reminders.
+  domain.updateProfile(game.id, 1, { wish: 'Шарф' });
+  clock.now += 30 * 60 * 1000;
+  assert.equal(domain.runReminders(notify), 0);
+});
+
+test('a drawn game never sends reminders, even with an open deadline', async () => {
+  const { domain, clock, user } = await fresh();
+  user(1, 'A'); user(2, 'B');
+  const game = domain.createGame(1, 'A', 'Финиш');
+  domain.addMember(game.id, 2, 'B');
+  domain.updateDetails(game.id, 1, { deadline_at: Math.floor(clock.now / 1000) + 3600 });
+  domain.draw(game.id, 1, {});
+  const sent = [];
+  assert.equal(domain.runReminders((chatId) => { sent.push(chatId); return Promise.resolve(); }), 0);
+  assert.equal(sent.length, 0);
+});
+
+test('an existing database is migrated in place without losing data', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'santa-migrate-'));
+  const path = join(dir, 'old.sqlite');
+  // Old schema, exactly as the first release created it.
+  const legacy = new DatabaseSync(path);
+  legacy.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
+    CREATE TABLE users(id INTEGER PRIMARY KEY, username TEXT, first_name TEXT NOT NULL);
+    CREATE TABLE groups(id INTEGER PRIMARY KEY, name TEXT NOT NULL, owner_id INTEGER NOT NULL REFERENCES users(id), invite_token TEXT NOT NULL UNIQUE, started INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE members(group_id INTEGER NOT NULL REFERENCES groups(id), user_id INTEGER NOT NULL REFERENCES users(id), name TEXT NOT NULL, wish TEXT NOT NULL DEFAULT '', recipient_id INTEGER REFERENCES users(id), PRIMARY KEY(group_id,user_id));
+    INSERT INTO users(id,username,first_name) VALUES(1,'a','Алиса');
+    INSERT INTO groups(id,name,owner_id,invite_token,started) VALUES(1,'Старая игра',1,'tok',0);
+    INSERT INTO members(group_id,user_id,name,wish) VALUES(1,1,'Алиса','Плед');`);
+  legacy.close();
+
+  const handle = await openDatabase(path);
+  const columns = handle.all('PRAGMA table_info(groups)').map(column => column.name);
+  for (const name of ['budget', 'deadline_at', 'drawn_at']) assert.ok(columns.includes(name), `groups.${name}`);
+  assert.ok(handle.all("SELECT name FROM sqlite_master WHERE type='table'").some(row => row.name === 'exclusions'));
+  assert.ok(handle.all("SELECT name FROM sqlite_master WHERE type='table'").some(row => row.name === 'reminders'));
+  // Data survived and new columns have their defaults.
+  const game = handle.q('SELECT * FROM groups WHERE id=1');
+  assert.equal(game.name, 'Старая игра');
+  assert.equal(game.budget, '');
+  assert.equal(game.deadline_at, null);
+  assert.equal(handle.q('SELECT wish FROM members WHERE group_id=1').wish, 'Плед');
+  // Re-running the migration is a no-op.
+  migrate(handle.db);
+  handle.close();
+  await rm(dir, { recursive: true, force: true });
+});
+
+test('re-draw rotates every participant and respects the cooldown', async () => {
+  const { handle, domain, clock, user } = await fresh();
+  for (const id of [1, 2, 3, 4]) user(id, String(id));
+  const game = domain.createGame(1, '1', 'Пересдача');
+  for (const id of [2, 3, 4]) domain.addMember(game.id, id, String(id));
+  domain.addExclusion(game.id, 1, 2);
+  domain.draw(game.id, 1, {});
+
+  assert.throws(() => domain.redraw(game.id, 1, {}), /через \d+ мин/);
+  clock.now += 10 * 60 * 1000 + 1000;
+  domain.redraw(game.id, 1, {});
+
+  const rows = handle.all('SELECT user_id, recipient_id FROM members WHERE group_id=? ORDER BY user_id', game.id);
+  assert.equal(new Set(rows.map(row => row.recipient_id)).size, rows.length, 'nobody receives twice');
+  for (const row of rows) assert.notEqual(row.user_id, row.recipient_id, 'nobody gifts themselves');
+  const pairs = rows.map(row => `${row.user_id}:${row.recipient_id}`);
+  assert.ok(!pairs.includes('1:2') && !pairs.includes('2:1'), 'exclusion still holds');
+});
+
+test('leave and kick keep ownership and exclusions consistent', async () => {
+  const { handle, domain, user } = await fresh();
+  for (const id of [1, 2, 3]) user(id, String(id));
+  const game = domain.createGame(1, '1', 'Состав');
+  for (const id of [2, 3]) domain.addMember(game.id, id, String(id));
+  domain.addExclusion(game.id, 1, 3);
+
+  const result = domain.leave(game.id, 1);
+  assert.equal(result.deleted, false);
+  assert.equal(result.owner_id, 2, 'earliest remaining member owns the game');
+  assert.equal(handle.all('SELECT count(*) c FROM exclusions')[0].c, 0, 'pair with the leaver is gone');
+
+  domain.kick(game.id, 2, 3, {});
+  assert.equal(handle.q('SELECT count(*) c FROM members WHERE group_id=?', game.id).c, 1);
+  const last = domain.leave(game.id, 2);
+  assert.equal(last.deleted, true);
+  assert.equal(handle.q('SELECT count(*) c FROM groups WHERE id=?', game.id).c, 0);
+});
