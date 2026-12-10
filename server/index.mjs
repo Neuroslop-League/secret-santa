@@ -4,7 +4,9 @@ import { readFile, stat } from 'node:fs/promises';
 import { resolve, extname } from 'node:path';
 import { openDatabase } from './db.mjs';
 import { createDomain, escapeHtml } from './domain.mjs';
-import { createCommands, BOT_COMMANDS } from './commands.mjs';
+import { createCommands, botCommands } from './commands.mjs';
+import { createMiniGames } from './minigames.mjs';
+import { translator, resolveLocale, translate, LOCALES } from './i18n.mjs';
 import { startReminderTimer } from './reminders.mjs';
 
 const token = process.env.BOT_TOKEN;
@@ -17,8 +19,17 @@ if (!appUrl.startsWith('https://') && process.env.NODE_ENV === 'production') thr
 const dbPath = process.env.DATABASE_PATH || './data/santa.sqlite';
 const { db, q, all, run, close: closeDb } = await openDatabase(dbPath);
 const domain = createDomain({ db, q, all, run });
+// The mini-game engine is wired up empty on purpose: games are registered here
+// once they exist (see docs/ARCHITECTURE.md), and the API surface below already
+// works for them.
+const minigames = createMiniGames({ db, q, all, run });
 
-const error = (status, message) => Object.assign(new Error(message), { status });
+// API errors carry a catalogue key so the response can be rendered in the
+// caller's language; `message` is the default-language text kept for logs.
+const error = (status, code, params) => Object.assign(
+  new Error(translate('ru', code, params)),
+  { status, code, params },
+);
 
 // --- Telegram ---------------------------------------------------------------
 async function telegram(method, data) {
@@ -60,6 +71,7 @@ function notify(chatId, text, keyboard, meta = {}) {
   }).catch((err) => {
     console.error('Notification failed:', err.message);
     // Only failures that matter for the game reach the admin.
+    // Admin alerts are for the operator, so they stay in Russian.
     if (['draw', 'redraw', 'reminder', 'kick'].includes(meta.label)) alertAdmin('уведомление', err.message);
     throw err;
   });
@@ -67,30 +79,39 @@ function notify(chatId, text, keyboard, meta = {}) {
 
 // --- Telegram identity, shared by HTTP and the bot --------------------------
 function upsertUser(user) {
+  // The first language we see from Telegram becomes the user's default; an
+  // explicit choice (/language or the Mini App switch) is never overwritten.
+  // Nothing is stored when Telegram sends no language at all, so the request's
+  // Accept-Language header can still decide.
+  const detected = typeof user.language_code === 'string' && user.language_code
+    ? resolveLocale(user.language_code)
+    : null;
   run(
-    'INSERT INTO users(id,username,first_name) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET username=excluded.username,first_name=excluded.first_name',
-    user.id, typeof user.username === 'string' ? user.username : null, String(user.first_name || 'Участник').slice(0, 128),
+    'INSERT INTO users(id,username,first_name,language) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET username=excluded.username,first_name=excluded.first_name',
+    user.id, typeof user.username === 'string' ? user.username : null,
+    String(user.first_name || 'Участник').slice(0, 128),
+    q('SELECT language FROM users WHERE id=?', user.id)?.language || detected,
   );
   return user;
 }
 
 function authenticate(raw) {
-  if (!raw || raw.length > 8192) throw error(401, 'Откройте приложение через Telegram');
+  if (!raw || raw.length > 8192) throw error(401, 'auth.notFromTelegram');
   const p = new URLSearchParams(raw);
   const hash = p.get('hash');
-  if (!hash || !/^[a-f0-9]{64}$/i.test(hash)) throw error(401, 'Неверная подпись Telegram');
+  if (!hash || !/^[a-f0-9]{64}$/i.test(hash)) throw error(401, 'auth.invalidSignature');
   const entries = [...p.entries()];
-  if (new Set(entries.map(([k]) => k)).size !== entries.length) throw error(401, 'Неверные данные Telegram');
+  if (new Set(entries.map(([k]) => k)).size !== entries.length) throw error(401, 'auth.duplicateData');
   const check = entries.filter(([k]) => k !== 'hash').sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([k, v]) => `${k}=${v}`).join('\n');
   const key = createHmac('sha256', 'WebAppData').update(token).digest();
   const expected = createHmac('sha256', key).update(check).digest();
-  if (!timingSafeEqual(expected, Buffer.from(hash, 'hex'))) throw error(401, 'Неверная подпись Telegram');
+  if (!timingSafeEqual(expected, Buffer.from(hash, 'hex'))) throw error(401, 'auth.invalidSignature');
   const at = Number(p.get('auth_date'));
   const now = Math.floor(Date.now() / 1000);
-  if (!Number.isSafeInteger(at) || at > now + 30 || now - at > 86400) throw error(401, 'Сессия истекла, откройте приложение заново');
+  if (!Number.isSafeInteger(at) || at > now + 30 || now - at > 86400) throw error(401, 'auth.sessionExpired');
   let user;
-  try { user = JSON.parse(p.get('user')); } catch { throw error(401, 'Неверные данные пользователя'); }
-  if (!Number.isSafeInteger(user?.id) || user.id <= 0 || typeof user.first_name !== 'string') throw error(401, 'Неверные данные пользователя');
+  try { user = JSON.parse(p.get('user')); } catch { throw error(401, 'auth.invalidUser'); }
+  if (!Number.isSafeInteger(user?.id) || user.id <= 0 || typeof user.first_name !== 'string') throw error(401, 'auth.invalidUser');
   return upsertUser(user);
 }
 
@@ -110,9 +131,9 @@ function apiRateLimited(userId) {
 }
 
 function string(value, max, required = false) {
-  if (typeof value !== 'string') throw error(400, 'Некорректные данные');
+  if (typeof value !== 'string') throw error(400, 'api.invalidData');
   const s = value.trim();
-  if ((required && !s) || s.length > max) throw error(400, `Допустимая длина: ${required ? '1' : '0'}–${max} символов`);
+  if ((required && !s) || s.length > max) throw error(400, 'api.length', { min: required ? 1 : 0, max });
   return s;
 }
 
@@ -125,12 +146,24 @@ function json(res, status, body, headers = {}) {
   res.end(JSON.stringify(body));
 }
 
+// The caller's language, most explicit first: ?lang= from the Mini App, the
+// language stored for the user, then the Accept-Language header.
+function localeFor(req, user) {
+  return resolveLocale(
+    // An explicit request language always wins, e.g. a language glance link.
+    new URL(req.url, 'http://localhost').searchParams.get('lang'),
+    user ? domain.localeOf(user.id) : null,
+    req.headers['accept-language'],
+  );
+}
+
 async function handleApi(req, res, path) {
   const u = authenticate(req.headers['x-telegram-init-data']);
   const uid = u.id;
+  res.locale = localeFor(req, u);
   if (req.method !== 'GET' && apiRateLimited(uid)) {
     res.setHeader('Retry-After', '60');
-    throw error(429, 'Слишком много запросов, попробуйте через минуту');
+    throw error(429, 'api.rateLimited');
   }
 
   let body = {};
@@ -138,33 +171,68 @@ async function handleApi(req, res, path) {
     let raw = '';
     for await (const chunk of req) {
       raw += chunk;
-      if (raw.length > 16384) throw error(413, 'Запрос слишком большой');
+      if (raw.length > 16384) throw error(413, 'api.payloadTooLarge');
     }
     try {
       body = JSON.parse(raw || '{}');
       if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error();
-    } catch { throw error(400, 'Некорректный JSON'); }
+    } catch { throw error(400, 'api.invalidJson'); }
   }
-  // Domain errors carry a status already; adapt the message for the client.
+  // Domain and mini-game errors carry a status and a catalogue key; adapt both
+  // for the client so the message always matches the caller's language.
   const wrap = fn => {
-    try { return fn(); } catch (err) { throw error(err.status || 500, err.message); }
+    try { return fn(); } catch (err) {
+      if (err.code) throw error(err.status || 500, err.code, err.params);
+      throw error(err.status || 500, 'errors.internal');
+    }
   };
   const view = game => domain.groupView(game, uid);
   let out;
 
-  if (path === '/api/me' && req.method === 'GET') out = { id: uid, username: u.username || null, first_name: u.first_name };
-  else if (path === '/api/groups' && req.method === 'GET') out = domain.gamesOf(uid).map(view);
+  if (path === '/api/me' && req.method === 'GET') {
+    out = {
+      id: uid,
+      username: u.username || null,
+      first_name: u.first_name,
+      language: domain.localeOf(uid) || resolveLocale(u.language_code),
+      languages: LOCALES,
+    };
+  } else if (path === '/api/me/language' && req.method === 'PATCH') {
+    const wanted = string(body.language, 8, true).toLowerCase();
+    if (!LOCALES.includes(wanted)) throw error(400, 'api.invalidData');
+    domain.setLocale(uid, wanted);
+    out = { language: wanted };
+  } else if (path === '/api/minigames' && req.method === 'GET') {
+    // What the Mini App can offer; empty until a game module is registered.
+    out = { games: minigames.list() };
+  } else if (path === '/api/groups' && req.method === 'GET') out = domain.gamesOf(uid).map(view);
   else if (path === '/api/groups' && req.method === 'POST') {
     out = view(wrap(() => domain.createGame(uid, u.first_name.slice(0, 80), string(body.name, 80, true))));
   } else if (path === '/api/groups/join' && req.method === 'POST') {
     const { game } = wrap(() => domain.joinByToken(uid, u.first_name.slice(0, 80), string(body.token, 64, true)));
     out = view(domain.groupFor(game.id, uid));
   } else {
-    const m = path.match(/^\/api\/groups\/(\d+)(?:\/(me|draw|redraw|leave|kick|details|remind|exclude))?$/);
-    if (!m) throw error(404, 'Не найдено');
+    const m = path.match(/^\/api\/groups\/(\d+)(?:\/(me|draw|redraw|leave|kick|details|remind|exclude|minigames))?(?:\/(\d+)(?:\/(join|start|finish|act))?)?$/);
+    if (!m) throw error(404, 'api.notFound');
+    if (!m) throw error(404, 'api.notFound');
     const id = Number(m[1]);
     const game = wrap(() => domain.groupFor(id, uid));
     const action = m[2];
+    const roundId = m[3] ? Number(m[3]) : null;
+    const step = m[4];
+
+    // --- Mini-game rounds: always scoped to this game and its members.
+    if (action === 'minigames' && roundId !== null) {
+      if (wrap(() => minigames.groupForRound(roundId, uid)) !== id) throw error(404, 'minigames.notFound');
+      if (!step && req.method === 'GET') out = minigames.roundView(roundId, uid);
+      else if (step === 'join' && req.method === 'POST') out = minigames.joinRound(roundId, uid);
+      else if (step === 'start' && req.method === 'POST') out = minigames.startRound(roundId, uid);
+      else if (step === 'finish' && req.method === 'POST') out = minigames.finishRound(roundId, uid);
+      else if (step === 'act' && req.method === 'POST') {
+        out = wrap(() => minigames.act(roundId, uid, string(body.action, 32, true), body.input ?? {}));
+      } else throw error(405, 'api.unsupportedMethod');
+      return json(res, 200, out);
+    }
 
     if (!action && req.method === 'GET') out = view(game);
     else if (!action && req.method === 'PATCH') {
@@ -189,11 +257,11 @@ async function handleApi(req, res, path) {
       // The last member closes the game: report it without a group body.
       out = result.deleted ? { deleted: true, id } : view(result.game);
     } else if (action === 'kick' && req.method === 'POST') {
-      if (!Number.isSafeInteger(body.user_id)) throw error(400, 'Нужен user_id участника');
+      if (!Number.isSafeInteger(body.user_id)) throw error(400, 'api.memberIdRequired');
       wrap(() => domain.kick(id, uid, body.user_id, { notify }));
       out = view(domain.groupFor(id, uid));
     } else if (action === 'exclude' && req.method === 'POST') {
-      if (!Number.isSafeInteger(body.user_id)) throw error(400, 'Нужен user_id участника');
+      if (!Number.isSafeInteger(body.user_id)) throw error(400, 'api.memberIdRequired');
       wrap(() => (body.remove ? domain.removeExclusion(id, uid, body.user_id) : domain.addExclusion(id, uid, body.user_id)));
       out = view(domain.groupFor(id, uid));
     } else if (action === 'details' && req.method === 'PATCH') {
@@ -205,15 +273,26 @@ async function handleApi(req, res, path) {
     } else if (action === 'remind' && req.method === 'POST') {
       // Owner nags only the members who have not filled a wish yet.
       wrap(() => {
-        if (game.owner_id !== uid) throw error(403, 'Напоминать может только организатор');
-        if (game.started) throw error(409, 'Игра уже началась');
+        if (game.owner_id !== uid) throw error(403, 'api.remindOwnerOnly');
+        if (game.started) throw error(409, 'api.remindStarted');
       });
       const missing = domain.membersOf(id).filter(member => !member.wish.trim());
       for (const member of missing) {
-        notify(member.id, `🔔 Напоминание из игры «${escapeHtml(game.name)}»: заполните пожелание к подарку.\n\nЭто можно сделать в приложении или командой /wish`).catch(() => {});
+        // Each member is reminded in their own language, not the organiser's.
+        notify(member.id, translate(domain.localeOf(member.id) || res.locale, 'notifications.reminderApp', {
+          name: escapeHtml(game.name),
+        })).catch(() => {});
       }
       out = { ...view(domain.groupFor(id, uid)), reminded: missing.length };
-    } else throw error(405, 'Метод не поддерживается');
+    } else if (action === 'minigames' && req.method === 'GET') {
+      // Rounds are local to this game and visible only to its members.
+      out = { games: minigames.list(), rounds: minigames.roundsOf(id, uid) };
+    } else if (action === 'minigames' && req.method === 'POST') {
+      out = wrap(() => minigames.createRound(id, uid, {
+        game: string(body.game, 32, true),
+        settings: body.settings ?? {},
+      }));
+    } else throw error(405, 'api.unsupportedMethod');
   }
   json(res, 200, out);
 }
@@ -243,11 +322,11 @@ const CSP = [
 const cacheable = new Set(['.js', '.css', '.svg', '.png', '.webp']);
 
 async function serveStatic(req, res, path) {
-  if (req.method !== 'GET' && req.method !== 'HEAD') throw error(405, 'Метод не поддерживается');
+  if (req.method !== 'GET' && req.method !== 'HEAD') throw error(405, 'api.unsupportedMethod');
   const target = resolve(root, `.${decodeURIComponent(path === '/' ? '/index.html' : path)}`);
-  if (target !== root && !target.startsWith(root + (process.platform === 'win32' ? '\\' : '/'))) throw error(404, 'Не найдено');
+  if (target !== root && !target.startsWith(root + (process.platform === 'win32' ? '\\' : '/'))) throw error(404, 'api.notFound');
   const info = await stat(target).catch(() => null);
-  if (!info || !info.isFile()) throw error(404, 'Не найдено');
+  if (!info || !info.isFile()) throw error(404, 'api.notFound');
   const type = mime[extname(target)] || 'application/octet-stream';
   const etag = `"${createHash('sha1').update(`${info.size}-${info.mtimeMs}`).digest('hex').slice(0, 16)}"`;
   const headers = {
@@ -276,11 +355,14 @@ const startedAt = Date.now();
 const health = { polling: process.env.BOT_POLLING !== 'false', lastPollAt: null };
 
 const server = createServer(async (req, res) => {
+  // Language of the current request, filled in by handleApi after auth so the
+  // catch-all below can answer in the same language as the successful calls.
+  res.locale = undefined;
   try {
     const path = new URL(req.url, 'http://localhost').pathname;
     if (path === '/healthz') {
       // Keeps answering {"status":"ok"} but now also reports runtime state.
-      try { q('SELECT 1'); } catch { throw error(503, 'База данных недоступна'); }
+      try { q('SELECT 1'); } catch { throw error(503, 'api.dbUnavailable'); }
       return json(res, 200, {
         status: 'ok',
         uptime: Math.floor((Date.now() - startedAt) / 1000),
@@ -301,11 +383,14 @@ const server = createServer(async (req, res) => {
       if (status === 429) headers['Retry-After'] = '60';
       res.writeHead(status, headers);
     }
-    res.end(JSON.stringify({ error: status === 500 ? 'Внутренняя ошибка сервера' : e.message }));
+    // Errors thrown before authentication still follow the request's language.
+    const locale = res.locale || resolveLocale(req.headers['accept-language'], 'ru');
+    const message = e.code ? translate(locale, e.code, e.params) : translate(locale, 'errors.internal');
+    res.end(JSON.stringify({ error: message, ...(e.code ? { code: e.code } : {}) }));
   }
 });
 
-server.listen(Number(process.env.PORT || 3000), '0.0.0.0', () => console.log('Secret Santa server started'));
+server.listen(Number(process.env.PORT || 3000), '0.0.0.0', () => console.log(translate('en', 'server.starting')));
 
 // --- Bot --------------------------------------------------------------------
 const commands = createCommands({ domain, botUsername, notify });
@@ -325,9 +410,18 @@ function botRateLimited(userId) {
 }
 
 function botUser(from) {
-  upsertUser({ id: from.id, username: typeof from.username === 'string' ? from.username : null, first_name: from.first_name || 'Участник' });
+  upsertUser({
+    id: from.id,
+    username: typeof from.username === 'string' ? from.username : null,
+    first_name: from.first_name || 'Участник',
+    language_code: from.language_code,
+  });
   return { id: from.id, name: String(from.first_name || 'Участник').slice(0, 80), username: typeof from.username === 'string' ? from.username : null };
 }
+
+// The bot answers in the language stored for the user, falling back to the one
+// Telegram reports for this profile.
+const botLocale = from => resolveLocale(domain.localeOf(from.id), from.language_code);
 
 async function sendResult(chatId, result) {
   if (!result) return;
@@ -340,7 +434,7 @@ async function handleUpdate(update) {
     if (!query.from) return;
     await telegram('answerCallbackQuery', { callback_query_id: query.id }).catch(() => {});
     if (botRateLimited(query.from.id)) {
-      await notify(query.from.id, 'Слишком много запросов подряд. Подождите минуту.').catch(() => {});
+      await notify(query.from.id, translate(botLocale(query.from), 'api.botRateLimited')).catch(() => {});
       return;
     }
     const result = commands.handleCallback(botUser(query.from), query.data);
@@ -355,12 +449,12 @@ async function handleUpdate(update) {
   if (message.chat?.type !== 'private') return;
   const isCommand = message.text.trimStart().startsWith('/');
   if (isCommand && botRateLimited(from.id)) {
-    await notify(from.id, 'Слишком много команд подряд. Подождите минуту.').catch(() => {});
+    await notify(from.id, translate(botLocale(from), 'api.botCommandRateLimited')).catch(() => {});
     return;
   }
   const result = commands.handleText(botUser(from), message.text);
   if (result) await sendResult(from.id, result);
-  else if (!isCommand) await notify(from.id, 'Не понял сообщение. Список команд: /help').catch(() => {});
+  else if (!isCommand) await notify(from.id, translate(botLocale(from), 'bot.notUnderstood')).catch(() => {});
 }
 
 let polling = process.env.BOT_POLLING !== 'false';
@@ -395,9 +489,16 @@ async function poll() {
 }
 
 if (polling) {
-  telegram('setMyCommands', { commands: BOT_COMMANDS })
-    .then(() => console.log(`Bot commands registered: ${BOT_COMMANDS.length}`))
-    .catch(e => console.error('setMyCommands failed:', e.message));
+  // Telegram keeps one command menu per language; register both so the menu
+  // matches the client's interface language instead of always being Russian.
+  for (const locale of LOCALES) {
+    telegram('setMyCommands', {
+      commands: botCommands(locale),
+      language_code: locale,
+    })
+      .then(() => console.log(`Bot commands registered (${locale}): ${botCommands(locale).length}`))
+      .catch(e => console.error('setMyCommands failed:', e.message));
+  }
   poll();
 }
 
@@ -411,7 +512,7 @@ const reminderTimer = polling
 async function shutdown(signal) {
   if (shuttingDown) return;
   shuttingDown = true;
-  console.log(`Получен ${signal}, останавливаюсь...`);
+  console.log(translate('ru', 'server.shuttingDown', { signal }));
   // Hard limit: never hang systemd's stop timeout.
   const force = setTimeout(() => process.exit(1), 8000);
   force.unref();
@@ -420,7 +521,7 @@ async function shutdown(signal) {
   if (reminderTimer) clearInterval(reminderTimer);
   await new Promise(resolveClose => server.close(resolveClose));
   try { closeDb(); } catch (e) { console.error('db.close failed:', e.message); }
-  console.log('Остановлено.');
+  console.log(translate('ru', 'server.stopped'));
   process.exit(0);
 }
 process.on('SIGTERM', () => { shutdown('SIGTERM').catch(() => process.exit(1)); });

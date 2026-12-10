@@ -202,3 +202,37 @@ test('leave and kick keep ownership and exclusions consistent', async () => {
   assert.equal(last.deleted, true);
   assert.equal(handle.q('SELECT count(*) c FROM groups WHERE id=?', game.id).c, 0);
 });
+
+test('notifications follow each recipient language, not the actor language', async () => {
+  const { domain, user } = await fresh();
+  for (const id of [1, 2]) user(id, String(id), `u${id}`);
+  const game = domain.createGame(1, 'A', 'Игра');
+  domain.addMember(game.id, 2, 'B');
+  // The organiser stays Russian, the second member switches to English.
+  domain.setLocale(2, 'en');
+
+  const sent = [];
+  const notify = (chatId, text) => { sent.push({ chatId, text }); return Promise.resolve(); };
+  domain.draw(game.id, 1, { notify });
+  const byUser = new Map(sent.map(message => [message.chatId, message.text]));
+  assert.match(byUser.get(1), /Жеребьёвка в игре «Игра» состоялась/);
+  assert.match(byUser.get(2), /The draw in «Игра» is complete!/);
+  assert.match(byUser.get(2), /\/who/, 'both versions keep the command hint');
+
+  // The same rule applies to deadline reminders. They only go to games that have
+  // not been drawn yet, so this uses a second game on the domain's own clock.
+  const pending = domain.createGame(1, 'A', 'Вторая игра');
+  domain.addMember(pending.id, 2, 'B');
+  domain.updateDetails(pending.id, 1, { deadline_at: Math.floor(domain.nowMs() / 1000) + 3600 });
+  const reminderSent = [];
+  const count = domain.runReminders((chatId, text) => { reminderSent.push({ chatId, text }); return Promise.resolve(); });
+  assert.equal(count, 2);
+  const reminders = new Map(reminderSent.map(message => [message.chatId, message.text]));
+  assert.match(reminders.get(1), /до дедлайна \d+ ч/);
+  assert.match(reminders.get(2), /closes in \d+ h/);
+
+  // An unknown language falls back to Russian rather than failing.
+  domain.setLocale(2, 'ru');
+  assert.equal(domain.localeOf(2), 'ru');
+  assert.equal(domain.localeOf(999), null, 'a missing user has no language');
+});

@@ -8,15 +8,16 @@
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <link rel="stylesheet" href="/style.css">
   <script defer src="/snow.js"></script>
+  <script defer src="/i18n.js"></script>
   <script defer src="/app.js"></script>
 </head>
 <body>
   <canvas id="snow" aria-hidden="true"></canvas>
   <main class="app">
-    <header class="brand"><div class="mark" aria-hidden="true">✳</div><div><strong>Тайный Санта</strong><small>Время дарить радость</small></div><span class="sparkle" aria-hidden="true">✧</span></header>
+    <header class="brand"><div class="mark" aria-hidden="true">✳</div><div><strong id="brand-title">Тайный Санта</strong><small id="brand-tagline">Время дарить радость</small></div><div class="lang-switch" id="lang-switch" role="group" aria-label="Язык / Language"><button type="button" data-lang="ru" aria-pressed="true">RU</button><button type="button" data-lang="en" aria-pressed="false">EN</button></div></header>
     <div id="notice" class="notice" role="status" hidden></div>
     <div id="app" aria-live="polite"><div class="loading">Готовим праздник…</div></div>
-    <footer>С любовью и немного магии <span aria-hidden="true">✳</span></footer>
+    <footer id="footer"><span id="footer-text">С любовью и немного магии</span> <span aria-hidden="true">✳</span></footer>
   </main>
 </body>
 </html>

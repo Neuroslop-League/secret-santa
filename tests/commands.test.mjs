@@ -230,3 +230,67 @@ test('leave is refused after the draw', () => {
 function memberOfSafe(gameId, userId) {
   return Boolean(q('SELECT 1 FROM members WHERE group_id=? AND user_id=?', gameId, userId));
 }
+
+test('/language switches one user without touching anybody else', () => {
+  const erin = actor(55, 'Erin', 'erin');
+  const frank = actor(66, 'Frank', 'frank');
+  // No argument: an explanation plus one button per language.
+  const picker = say(erin, '/language');
+  assert.match(picker.text, /Язык: \/ru · \/en/);
+  assert.deepEqual(picker.keyboard[0].map(button => button.callback_data), ['lang:ru', 'lang:en']);
+  assert.match(press(erin, 'lang:en').text, /English/);
+  assert.equal(q('SELECT language FROM users WHERE id=?', erin.id).language, 'en');
+  // Users who never chose a language have no stored value and fall back to the
+  // default when translated, so nobody else's setting changes.
+  assert.equal(q('SELECT language FROM users WHERE id=?', frank.id).language, null, 'others are untouched');
+  // Back to Russian, now through the argument form.
+  assert.match(say(erin, '/language ru').text, /Русский/);
+  assert.equal(q('SELECT language FROM users WHERE id=?', erin.id).language, 'ru');
+});
+
+test('an English user gets English replies and English notifications', () => {
+  const grace = actor(77, 'Grace', 'grace');
+  const heidi = actor(88, 'Heidi', 'heidi');
+  say(grace, '/language en');
+  say(heidi, '/language en');
+  assert.match(say(grace, '/help').text, /Secret Santa — commands/);
+
+  const created = say(grace, '/new');
+  assert.match(created.text, /What shall we call the game/);
+  const made = say(grace, 'Winter party');
+  assert.match(made.text, /Game «Winter party» created/);
+  const gameId = made.game;
+
+  assert.match(say(heidi, `/join ${game(gameId).invite_token}`).text, /You joined «Winter party»/);
+  assert.match(say(grace, '/game').text, /Budget<\/b>: not set/);
+  assert.match(say(heidi, '/budget 1000').text, /Only the organiser/);
+  assert.match(say(grace, '/deadline 32.13.2026 10:00').text, /That date does not exist/);
+  assert.match(say(grace, '/bogus').text, /Unknown command: \/bogus/);
+
+  sent.length = 0;
+  say(grace, '/draw');
+  assert.equal(sent.length, 2);
+  for (const message of sent) assert.match(message.text, /The draw in «Winter party» is complete!/);
+  assert.match(say(heidi, '/who').text, /You are gifting/);
+  assert.match(say(heidi, '/wish Люблю чай').text, /Wish saved/);
+});
+
+test('a mixed-language game notifies each member in their own language', () => {
+  // The draw is created by an English owner with one Russian member.
+  const ivan = actor(99, 'Ivan', null);
+  const created = say(ivan, '/new');
+  assert.match(created.text, /Как назовём игру/);
+  const made = say(ivan, 'Новый год');
+  const owner = actor(101, 'Olga', 'olga');
+  say(owner, `/join ${game(made.game).invite_token}`);
+  say(owner, '/language en');
+  say(ivan, `/join ${game(made.game).invite_token}`);
+
+  sent.length = 0;
+  say(ivan, '/draw');
+  const byChat = new Map(sent.map(message => [message.chatId, message.text]));
+  assert.match(byChat.get(ivan.id), /Жеребьёвка в игре/);
+  assert.match(byChat.get(owner.id), /The draw in/);
+  assert.match(byChat.get(ivan.id), /Новый год/);
+  assert.match(byChat.get(owner.id), /Новый год/, 'the game name is quoted, not translated');
+});

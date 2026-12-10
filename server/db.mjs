@@ -9,7 +9,7 @@ import { resolve, dirname } from 'node:path';
 
 // Tables are created if missing; column additions are handled by migrate().
 export const SCHEMA = `PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
-CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, username TEXT, first_name TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, username TEXT, first_name TEXT NOT NULL, language TEXT);
 CREATE TABLE IF NOT EXISTS groups(
   id INTEGER PRIMARY KEY,
   name TEXT NOT NULL,
@@ -43,12 +43,36 @@ CREATE TABLE IF NOT EXISTS reminders(
   sent_at INTEGER NOT NULL,
   PRIMARY KEY(group_id,user_id,kind)
 );
+-- Mini-game rounds. The engine owns these tables; individual games only ever
+-- see the opaque JSON they are given (round.state and player.data).
+CREATE TABLE IF NOT EXISTS minigame_rounds(
+  id INTEGER PRIMARY KEY,
+  group_id INTEGER NOT NULL REFERENCES groups(id),
+  game TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'open',
+  state TEXT NOT NULL DEFAULT '{}',
+  created_by INTEGER NOT NULL REFERENCES users(id),
+  created_at INTEGER NOT NULL,
+  started_at INTEGER,
+  finished_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS minigame_players(
+  round_id INTEGER NOT NULL REFERENCES minigame_rounds(id),
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  score INTEGER NOT NULL DEFAULT 0,
+  data TEXT NOT NULL DEFAULT '{}',
+  joined_at INTEGER NOT NULL,
+  PRIMARY KEY(round_id,user_id)
+);
 CREATE INDEX IF NOT EXISTS members_user ON members(user_id);
+CREATE INDEX IF NOT EXISTS minigame_rounds_group ON minigame_rounds(group_id);
+CREATE INDEX IF NOT EXISTS minigame_players_user ON minigame_players(user_id);
 CREATE INDEX IF NOT EXISTS groups_owner ON groups(owner_id);
 CREATE INDEX IF NOT EXISTS exclusions_group ON exclusions(group_id);`;
 
 // Columns introduced after the first release: [name, DDL].
 const ADDED_COLUMNS = [
+  ['users', 'language', 'TEXT'],
   ['groups', 'budget', "TEXT NOT NULL DEFAULT ''"],
   ['groups', 'deadline_at', 'INTEGER'],
   ['groups', 'drawn_at', 'INTEGER'],

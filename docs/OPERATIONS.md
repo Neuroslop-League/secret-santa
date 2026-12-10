@@ -93,6 +93,38 @@ sudo systemctl start secret-santa
 повторяются. Если участник заполнил пожелание, напоминание ему больше не
 приходит.
 
+## Мини-игры
+
+Движок работает, но игр пока нет, поэтому в интерфейсе видна только заглушка, а
+`POST /api/groups/:id/minigames` отвечает `409 minigames.createDisabled`. Это
+нормальное состояние, а не сбой.
+
+```bash
+# Сколько раундов заведено и в каком они состоянии
+sqlite3 /opt/secret-santa/data/santa.sqlite \
+  "SELECT game, status, COUNT(*) FROM minigame_rounds GROUP BY game, status;"
+```
+
+Раунд принадлежит одной игре и виден только её участникам. При удалении игры
+раунды остаются в базе как осиротевшие строки — они никому не отдаются, потому
+что проверка членства идёт по `members`. При желании почистить:
+
+```bash
+sqlite3 /opt/secret-santa/data/santa.sqlite \
+  "DELETE FROM minigame_players WHERE round_id NOT IN (SELECT id FROM minigame_rounds);"
+```
+
+## Язык пользователей
+
+```bash
+# кто на каком языке
+sqlite3 /opt/secret-santa/data/santa.sqlite \
+  "SELECT COALESCE(language,'(default)') AS lang, COUNT(*) FROM users GROUP BY lang;"
+
+# вернуть конкретного пользователя на русский
+sqlite3 /opt/secret-santa/data/santa.sqlite "UPDATE users SET language='ru' WHERE id=123456789;"
+```
+
 ## Мониторинг
 
 Минимальный набор:

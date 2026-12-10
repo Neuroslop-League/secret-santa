@@ -101,3 +101,98 @@ test('the page loads the snow script and a canvas layer', async () => {
   assert.match(css, /#snow\{position:fixed/);
   assert.match(css, /pointer-events:none/);
 });
+
+test('the Mini App ships a language switch wired to both dictionaries', async () => {
+  const html = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
+  // i18n.js must load before app.js, and both must be deferred local scripts.
+  const scripts = [...html.matchAll(/<script defer src="([^"]+)"><\/script>/g)].map(match => match[1]);
+  assert.deepEqual(scripts, ['/snow.js', '/i18n.js', '/app.js']);
+  assert.match(html, /id="lang-switch"/);
+  assert.match(html, /data-lang="ru"/);
+  assert.match(html, /data-lang="en"/);
+  const css = await readFile(new URL('../public/style.css', import.meta.url), 'utf8');
+  assert.match(css, /\.lang-switch/);
+  assert.match(css, /aria-pressed="true"/);
+});
+
+// A tiny DOM stub: enough for the app to boot far enough to render a screen.
+async function runApp() {
+  const calls = { fetched: [], rendered: [] };
+  const elements = new Map();
+  const makeElement = id => ({
+    id, textContent: '', innerHTML: '', hidden: true, disabled: false, dataset: {}, value: '',
+    listeners: {},
+    addEventListener(type, fn) { this.listeners[type] = fn; },
+    setAttribute(name, value) { this[name] = value; },
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    closest: () => null,
+  });
+  const root = makeElement('app');
+  const notice = makeElement('notice');
+  const switchButton = (lang) => ({ dataset: { lang }, setAttribute() {}, });
+  for (const id of ['lang-switch', 'brand-title', 'brand-tagline', 'footer-text']) elements.set(id, makeElement(id));
+  const document = {
+    title: '', documentElement: { lang: '' },
+    getElementById: id => (id === 'app' ? root : id === 'notice' ? notice : (elements.get(id) ?? null)),
+    querySelectorAll: () => [switchButton('ru'), switchButton('en')],
+    addEventListener() {},
+  };
+  const storage = new Map();
+  const sandbox = {
+    console, document,
+    window: {
+      // Assigning these properties must work like on window.
+      location: { search: '?lang=en' },
+      scrollTo() {},
+      confirm: () => true,
+      localStorage: {
+        getItem: key => storage.get(key) ?? null,
+        setItem: (key, value) => storage.set(key, value),
+      },
+      matchMedia: () => ({ matches: false, addEventListener() {} }),
+      requestAnimationFrame: () => 1,
+      cancelAnimationFrame() {},
+    },
+    navigator: { language: 'en-GB' },
+    localStorage: {
+      getItem: key => storage.get(key) ?? null,
+      setItem: (key, value) => storage.set(key, value),
+    },
+    location: { search: '?lang=en' },
+    URLSearchParams,
+    fetch: async (url, options = {}) => {
+      calls.fetched.push({ url, method: options.method || 'GET' });
+      if (url.startsWith('/api/me')) {
+        return { ok: true, json: async () => ({ id: 1, first_name: 'Ann', username: 'ann', language: 'ru', languages: ['ru', 'en'] }) };
+      }
+      if (url.startsWith('/api/groups') && (options.method || 'GET') === 'GET') {
+        return { ok: true, json: async () => [{ id: 7, name: 'Winter', started: false }] };
+      }
+      return { ok: false, json: async () => ({ error: 'Nope' }) };
+    },
+    setTimeout, clearTimeout, Promise, Date, Math, String, Number, Object, Array, JSON, Error, RegExp,
+  };
+  sandbox.window.window = sandbox.window;
+  sandbox.window.document = document;
+  sandbox.window.fetch = sandbox.fetch;
+  sandbox.globalThis = sandbox;
+  // The Telegram SDK is absent on purpose: the app must still work in a browser.
+  const i18n = await readFile(new URL('../public/i18n.js', import.meta.url), 'utf8');
+  const app = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+  const context = vm.createContext(sandbox);
+  vm.runInContext(i18n, context, { filename: 'i18n.js' });
+  vm.runInContext(app, context, { filename: 'app.js' });
+  // Let the async init() chain run to completion.
+  for (let i = 0; i < 20; i += 1) await new Promise(resolve => setImmediate(resolve));
+  return { calls, root, document, sandbox, storage };
+}
+
+test('the app boots in a browser without Telegram and detects the language', async () => {
+  const scene = await runApp();
+  assert.equal(scene.document.documentElement.lang, 'en', '?lang=en wins');
+  assert.equal(scene.document.title, 'Secret Santa');
+  // Without initData the app explains how to open it, in the detected language.
+  assert.match(scene.root.innerHTML, /Open the app through the Telegram bot/);
+  assert.equal(scene.calls.fetched.length, 0, 'no API call is made without Telegram');
+});

@@ -4,6 +4,7 @@
 // exclusions, re-draws, deadlines, reminders. The API and the slash commands are
 // thin adapters, so both interfaces obey exactly the same rules.
 import { randomBytes, randomInt } from 'node:crypto';
+import { translate, resolveLocale, normalizeLocale, DEFAULT_LOCALE } from './i18n.mjs';
 
 export const MAX_NAME = 80;
 export const MAX_WISH = 1000;
@@ -21,8 +22,13 @@ export const escapeHtml = value => String(value ?? '')
 
 export const identity = person => (person?.username ? '@' + person.username : 'ID: ' + person?.id);
 
-// domainError keeps the HTTP status and the message used by both interfaces.
-const domainError = (status, message) => Object.assign(new Error(message), { status });
+// domainError keeps the HTTP status, a message in the default language and a
+// stable catalogue key, so every adapter can render the error in the reader's
+// own language. An English reader never sees a Russian string.
+const domainError = (status, key, params) => {
+  const code = 'errors.' + key;
+  return Object.assign(new Error(translate(DEFAULT_LOCALE, code, params)), { status, code, params });
+};
 
 export function createDomain({ db, q, all, run, now = () => Date.now() }) {
   const nowSec = () => Math.floor(now() / 1000);
@@ -47,7 +53,7 @@ export function createDomain({ db, q, all, run, now = () => Date.now() }) {
 
   function groupFor(id, userId) {
     const game = q('SELECT g.* FROM groups g JOIN members m ON m.group_id=g.id WHERE g.id=? AND m.user_id=?', id, userId);
-    if (!game) throw domainError(404, 'Группа не найдена');
+    if (!game) throw domainError(404, 'groupNotFound');
     return game;
   }
 
@@ -86,8 +92,23 @@ export function createDomain({ db, q, all, run, now = () => Date.now() }) {
     } catch { /* a broken notifier must not break the game */ }
   }
 
+  // A recipient's language comes from their own Telegram profile, so one draw
+  // can notify a Russian and an English member in their own words. An unset
+  // value stays null so callers can fall back to something else first.
+  const localeOf = userId => normalizeLocale(q('SELECT language FROM users WHERE id=?', userId)?.language);
+
+  function setLocale(userId, locale) {
+    const chosen = resolveLocale(locale);
+    run('UPDATE users SET language=? WHERE id=?', chosen, userId);
+    return chosen;
+  }
+
+  // text may be a string or (locale) => string.
   function notifyMembers(ids, text, keyboard, meta) {
-    for (const memberId of ids) emit(meta?.notify, memberId, text, keyboard, meta);
+    for (const memberId of ids) {
+      const body = typeof text === 'function' ? text(localeOf(memberId)) : text;
+      emit(meta?.notify, memberId, body, keyboard, meta);
+    }
   }
 
   // --- Membership ------------------------------------------------------------
@@ -99,9 +120,9 @@ export function createDomain({ db, q, all, run, now = () => Date.now() }) {
   // The earliest remaining member inherits ownership; the last one closes the game.
   function leave(gameId, userId) {
     const game = findGame(gameId);
-    if (!game) throw domainError(404, 'Группа не найдена');
-    if (!memberOf(gameId, userId)) throw domainError(404, 'Вы не участник этой игры');
-    if (game.started) throw domainError(409, 'Игра уже началась — покинуть её нельзя');
+    if (!game) throw domainError(404, 'groupNotFound');
+    if (!memberOf(gameId, userId)) throw domainError(404, 'notMember');
+    if (game.started) throw domainError(409, 'leaveStarted');
 
     const remaining = all('SELECT user_id FROM members WHERE group_id=? AND user_id<>? ORDER BY rowid', gameId, userId)
       .map(row => row.user_id);
@@ -144,12 +165,12 @@ export function createDomain({ db, q, all, run, now = () => Date.now() }) {
 
   function kick(gameId, actorId, targetUserId, meta = {}) {
     const game = findGame(gameId);
-    if (!game) throw domainError(404, 'Группа не найдена');
-    if (game.owner_id !== actorId) throw domainError(403, 'Исключать может только организатор');
-    if (game.started) throw domainError(409, 'Игра уже началась — исключить участника нельзя');
+    if (!game) throw domainError(404, 'groupNotFound');
+    if (game.owner_id !== actorId) throw domainError(403, 'kickOwnerOnly');
+    if (game.started) throw domainError(409, 'kickStarted');
     const target = memberOf(gameId, targetUserId);
-    if (!target) throw domainError(404, 'Участник не найден');
-    if (Number(targetUserId) === Number(actorId)) throw domainError(400, 'Себя исключить нельзя');
+    if (!target) throw domainError(404, 'memberNotFound');
+    if (Number(targetUserId) === Number(actorId)) throw domainError(400, 'kickSelf');
 
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -161,27 +182,27 @@ export function createDomain({ db, q, all, run, now = () => Date.now() }) {
       throw err;
     }
     emit(meta.notify, targetUserId,
-      `Вы исключены из игры «${escapeHtml(game.name)}».`,
+      translate(localeOf(targetUserId), 'notifications.kicked', { name: escapeHtml(game.name) }),
       undefined, { ...meta, label: 'kick' });
     return { game: findGame(gameId), member: target };
   }
 
   // --- Game settings ---------------------------------------------------------
   function requireOwner(game, userId) {
-    if (game.owner_id !== userId) throw domainError(403, 'Действие доступно только организатору');
+    if (game.owner_id !== userId) throw domainError(403, 'ownerOnly');
   }
 
   function updateDetails(gameId, userId, patch) {
     const game = findGame(gameId);
-    if (!game) throw domainError(404, 'Группа не найдена');
+    if (!game) throw domainError(404, 'groupNotFound');
     requireOwner(game, userId);
     const name = patch.name === undefined ? game.name : patch.name;
     const budget = patch.budget === undefined ? (game.budget || '') : patch.budget;
     const deadline = patch.deadline_at === undefined ? (game.deadline_at ?? null) : patch.deadline_at;
-    if (typeof name !== 'string' || !name.trim()) throw domainError(400, 'Название не может быть пустым');
-    if (name.trim().length > MAX_NAME) throw domainError(400, `Название: не больше ${MAX_NAME} символов`);
-    if (typeof budget !== 'string' || budget.trim().length > MAX_BUDGET) throw domainError(400, `Бюджет: не больше ${MAX_BUDGET} символов`);
-    if (deadline !== null && (!Number.isSafeInteger(deadline) || deadline < 0)) throw domainError(400, 'Некорректный дедлайн');
+    if (typeof name !== 'string' || !name.trim()) throw domainError(400, 'emptyName');
+    if (name.trim().length > MAX_NAME) throw domainError(400, 'nameTooLong', { max: MAX_NAME });
+    if (typeof budget !== 'string' || budget.trim().length > MAX_BUDGET) throw domainError(400, 'budgetTooLong', { max: MAX_BUDGET });
+    if (deadline !== null && (!Number.isSafeInteger(deadline) || deadline < 0)) throw domainError(400, 'invalidDeadline');
     run('UPDATE groups SET name=?, budget=?, deadline_at=? WHERE id=?', name.trim(), budget.trim(), deadline, gameId);
     return findGame(gameId);
   }
@@ -268,25 +289,25 @@ export function createDomain({ db, q, all, run, now = () => Date.now() }) {
 
   function draw(gameId, actorId, meta = {}) {
     const game = findGame(gameId);
-    if (!game) throw domainError(404, 'Группа не найдена');
+    if (!game) throw domainError(404, 'groupNotFound');
     requireOwner(game, actorId);
-    if (game.started) throw domainError(409, 'Игра уже началась');
+    if (game.started) throw domainError(409, 'alreadyStarted');
     const ids = all('SELECT user_id FROM members WHERE group_id=? ORDER BY rowid', gameId).map(row => row.user_id);
-    if (ids.length < 2) throw domainError(400, 'Нужно как минимум два участника');
+    if (ids.length < 2) throw domainError(400, 'tooFewMembers');
     const order = shuffledCycle(ids, excludedPairs(gameId));
-    if (!order) throw domainError(409, 'Ограничения несовместимы, уберите часть исключений');
+    if (!order) throw domainError(409, 'exclusionsIncompatible');
 
     db.exec('BEGIN IMMEDIATE');
     try {
       const changed = run('UPDATE groups SET started=1, drawn_at=? WHERE id=? AND started=0', nowSec(), gameId);
-      if (changed.changes !== 1) throw domainError(409, 'Игра уже началась');
+      if (changed.changes !== 1) throw domainError(409, 'alreadyStarted');
       assignCycle(gameId, order);
       db.exec('COMMIT');
     } catch (err) {
       db.exec('ROLLBACK');
       throw err;
     }
-    const text = `🎁 Жеребьёвка в игре «${escapeHtml(game.name)}» состоялась! Узнать получателя: /who`;
+    const text = locale => translate(locale, 'notifications.drawn', { name: escapeHtml(game.name) });
     notifyMembers(ids, text, undefined, { ...meta, label: 'draw' });
     return { game: findGame(gameId), participants: ids };
   }
@@ -295,18 +316,18 @@ export function createDomain({ db, q, all, run, now = () => Date.now() }) {
   // to once per cooldown so that members cannot reroll until they like it.
   function redraw(gameId, actorId, meta = {}) {
     const game = findGame(gameId);
-    if (!game) throw domainError(404, 'Группа не найдена');
+    if (!game) throw domainError(404, 'groupNotFound');
     requireOwner(game, actorId);
-    if (!game.started) throw domainError(409, 'Жеребьёвка ещё не проведена');
+    if (!game.started) throw domainError(409, 'drawNotDone');
     const drawnAt = (game.drawn_at ?? 0) * 1000;
     const waitMs = REDRAW_COOLDOWN_MS - (now() - drawnAt);
     if (drawnAt && waitMs > 0) {
       const minutes = Math.ceil(waitMs / 60000);
-      throw domainError(429, `Повторная жеребьёвка возможна через ${minutes} мин.`);
+      throw domainError(429, 'redrawCooldown', { minutes });
     }
     const ids = all('SELECT user_id FROM members WHERE group_id=? ORDER BY rowid', gameId).map(row => row.user_id);
     const order = shuffledCycle(ids, excludedPairs(gameId));
-    if (!order) throw domainError(409, 'Ограничения несовместимы, уберите часть исключений');
+    if (!order) throw domainError(409, 'exclusionsIncompatible');
 
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -318,7 +339,7 @@ export function createDomain({ db, q, all, run, now = () => Date.now() }) {
       db.exec('ROLLBACK');
       throw err;
     }
-    const text = `🔄 Жеребьёвка в игре «${escapeHtml(game.name)}» перемешана заново! Новый получатель: /who`;
+    const text = locale => translate(locale, 'notifications.redrawn', { name: escapeHtml(game.name) });
     notifyMembers(ids, text, undefined, { ...meta, label: 'redraw' });
     return { game: findGame(gameId), participants: ids };
   }
@@ -326,11 +347,11 @@ export function createDomain({ db, q, all, run, now = () => Date.now() }) {
   // --- Exclusions ------------------------------------------------------------
   function addExclusion(gameId, actorId, targetUserId) {
     const game = findGame(gameId);
-    if (!game) throw domainError(404, 'Группа не найдена');
+    if (!game) throw domainError(404, 'groupNotFound');
     requireOwner(game, actorId);
-    if (game.started) throw domainError(409, 'Игра уже началась — ограничения не меняются');
-    if (!memberOf(gameId, targetUserId)) throw domainError(404, 'Участник не найден');
-    if (Number(targetUserId) === Number(actorId)) throw domainError(400, 'Нельзя исключить пару с самим собой');
+    if (game.started) throw domainError(409, 'exclusionsLocked');
+    if (!memberOf(gameId, targetUserId)) throw domainError(404, 'memberNotFound');
+    if (Number(targetUserId) === Number(actorId)) throw domainError(400, 'selfExclusion');
     const [a, b] = [Math.min(actorId, targetUserId), Math.max(actorId, targetUserId)];
     run('INSERT OR IGNORE INTO exclusions(group_id,user_id,excluded_user_id) VALUES(?,?,?)', gameId, a, b);
     return findGame(gameId);
@@ -338,9 +359,9 @@ export function createDomain({ db, q, all, run, now = () => Date.now() }) {
 
   function removeExclusion(gameId, actorId, targetUserId) {
     const game = findGame(gameId);
-    if (!game) throw domainError(404, 'Группа не найдена');
+    if (!game) throw domainError(404, 'groupNotFound');
     requireOwner(game, actorId);
-    if (game.started) throw domainError(409, 'Игра уже началась — ограничения не меняются');
+    if (game.started) throw domainError(409, 'exclusionsLocked');
     const [a, b] = [Math.min(actorId, targetUserId), Math.max(actorId, targetUserId)];
     run('DELETE FROM exclusions WHERE group_id=? AND user_id=? AND excluded_user_id=?', gameId, a, b);
     return findGame(gameId);
@@ -383,10 +404,7 @@ export function createDomain({ db, q, all, run, now = () => Date.now() }) {
       const pending = pendingReminders(game.id);
       for (const { userId, kind } of pending) {
         const hours = kind.endsWith('24') ? 24 : 2;
-        const text = [
-          `⏰ Напоминание: в игре «${escapeHtml(game.name)}» до дедлайна ${hours} ч.`,
-          'Пожелание к подарку пока не заполнено. Успейте: /wish',
-        ].join('\n');
+        const text = translate(localeOf(userId), 'notifications.deadlineSoon', { name: escapeHtml(game.name), hours });
         emit(notify, userId, text, undefined, { label: 'reminder' });
         markReminder(game.id, userId, kind);
         sent += 1;
@@ -407,14 +425,14 @@ export function createDomain({ db, q, all, run, now = () => Date.now() }) {
   // parseDeadline("23.12.2026 18:00") -> unix seconds (Europe/Moscow).
   function parseDeadline(input) {
     const match = String(input || '').trim().match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})(?:\s+(\d{1,2}):(\d{2}))?$/);
-    if (!match) throw domainError(400, 'Формат: ДД.ММ.ГГГГ ЧЧ:ММ, например 23.12.2026 18:00');
+    if (!match) throw domainError(400, 'deadlineFormat');
     const [, day, month, year, hour = '0', minute = '0'] = match;
     const asUtc = Date.UTC(Number(year), Number(month) - 1, Number(day), Number(hour), Number(minute));
     const date = new Date(asUtc);
     // Reject rolled-over values such as 32.13.2026.
     if (date.getUTCDate() !== Number(day) || date.getUTCMonth() !== Number(month) - 1
       || Number(hour) > 23 || Number(minute) > 59) {
-      throw domainError(400, 'Такой даты не существует');
+      throw domainError(400, 'deadlineInvalid');
     }
     return Math.floor(asUtc / 1000) - MOSCOW_OFFSET_MINUTES * 60;
   }
@@ -422,8 +440,8 @@ export function createDomain({ db, q, all, run, now = () => Date.now() }) {
   // --- Creation / joining ----------------------------------------------------
   function createGame(userId, displayName, name) {
     const clean = String(name || '').trim();
-    if (!clean) throw domainError(400, 'Название не может быть пустым');
-    if (clean.length > MAX_NAME) throw domainError(400, `Название: не больше ${MAX_NAME} символов`);
+    if (!clean) throw domainError(400, 'emptyName');
+    if (clean.length > MAX_NAME) throw domainError(400, 'nameTooLong', { max: MAX_NAME });
     const invite = randomBytes(18).toString('base64url');
     db.exec('BEGIN IMMEDIATE');
     let gameId;
@@ -440,23 +458,23 @@ export function createDomain({ db, q, all, run, now = () => Date.now() }) {
 
   function joinByToken(userId, displayName, token) {
     const game = q('SELECT * FROM groups WHERE invite_token=?', String(token || '').slice(0, 64));
-    if (!game) throw domainError(404, 'Приглашение недействительно');
+    if (!game) throw domainError(404, 'invalidInvite');
     const existing = memberOf(game.id, userId);
-    if (game.started && !existing) throw domainError(409, 'Игра уже началась');
+    if (game.started && !existing) throw domainError(409, 'alreadyStarted');
     if (!existing) addMember(game.id, userId, displayName);
     return { game, joined: !existing };
   }
 
   function updateProfile(gameId, userId, patch) {
     const game = findGame(gameId);
-    if (!game) throw domainError(404, 'Группа не найдена');
+    if (!game) throw domainError(404, 'groupNotFound');
     const current = memberOf(gameId, userId);
-    if (!current) throw domainError(404, 'Вы не участник этой игры');
+    if (!current) throw domainError(404, 'notMember');
     const name = patch.name === undefined ? current.name : String(patch.name).trim();
     const wish = patch.wish === undefined ? current.wish : String(patch.wish).trim();
-    if (!name) throw domainError(400, 'Имя не может быть пустым');
-    if (name.length > MAX_NAME) throw domainError(400, `Имя: не больше ${MAX_NAME} символов`);
-    if (wish.length > MAX_WISH) throw domainError(400, `Пожелание: не больше ${MAX_WISH} символов`);
+    if (!name) throw domainError(400, 'nameEmpty');
+    if (name.length > MAX_NAME) throw domainError(400, 'nameLength', { max: MAX_NAME });
+    if (wish.length > MAX_WISH) throw domainError(400, 'wishTooLong', { max: MAX_WISH });
     run('UPDATE members SET name=?,wish=? WHERE group_id=? AND user_id=?', name, wish, gameId, userId);
     return findGame(gameId);
   }
@@ -472,6 +490,7 @@ export function createDomain({ db, q, all, run, now = () => Date.now() }) {
     addExclusion, removeExclusion, exclusionNames,
     pendingReminders, markReminder, runReminders,
     formatDeadline, parseDeadline, nowSec,
+    localeOf, setLocale,
     // Clock accessor for adapters that must reason about throttling themselves.
     nowMs: () => now(),
   };
