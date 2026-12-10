@@ -107,11 +107,12 @@ test('the Mini App ships a language switch wired to both dictionaries', async ()
   // i18n.js must load before app.js, and both must be deferred local scripts.
   const scripts = [...html.matchAll(/<script defer src="([^"]+)"><\/script>/g)].map(match => match[1]);
   assert.deepEqual(scripts, ['/snow.js', '/i18n.js', '/app.js']);
-  assert.match(html, /id="lang-switch"/);
-  assert.match(html, /data-lang="ru"/);
-  assert.match(html, /data-lang="en"/);
+  assert.match(html, /id="settings-open"/);
+  const app = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+  assert.match(app, /data-lang="ru"/);
+  assert.match(app, /data-lang="en"/);
   const css = await readFile(new URL('../public/style.css', import.meta.url), 'utf8');
-  assert.match(css, /\.lang-switch/);
+  assert.match(css, /\.settings-languages/);
   assert.match(css, /aria-pressed="true"/);
 });
 
@@ -131,7 +132,7 @@ async function runApp() {
   const root = makeElement('app');
   const notice = makeElement('notice');
   const switchButton = (lang) => ({ dataset: { lang }, setAttribute() {}, });
-  for (const id of ['lang-switch', 'brand-title', 'brand-tagline', 'footer-text']) elements.set(id, makeElement(id));
+  for (const id of ['settings-open', 'brand-title', 'brand-tagline', 'footer-text']) elements.set(id, makeElement(id));
   const document = {
     title: '', documentElement: { lang: '' },
     getElementById: id => (id === 'app' ? root : id === 'notice' ? notice : (elements.get(id) ?? null)),
@@ -160,7 +161,7 @@ async function runApp() {
       setItem: (key, value) => storage.set(key, value),
     },
     location: { search: '?lang=en' },
-    URLSearchParams,
+    URLSearchParams, URL,
     fetch: async (url, options = {}) => {
       calls.fetched.push({ url, method: options.method || 'GET' });
       if (url.startsWith('/api/me')) {
@@ -185,7 +186,7 @@ async function runApp() {
   vm.runInContext(app, context, { filename: 'app.js' });
   // Let the async init() chain run to completion.
   for (let i = 0; i < 20; i += 1) await new Promise(resolve => setImmediate(resolve));
-  return { calls, root, document, sandbox, storage };
+  return { calls, root, document, sandbox, storage, context, elements };
 }
 
 test('the app boots in a browser without Telegram and detects the language', async () => {
@@ -195,4 +196,42 @@ test('the app boots in a browser without Telegram and detects the language', asy
   // Without initData the app explains how to open it, in the detected language.
   assert.match(scene.root.innerHTML, /Open the app through the Telegram bot/);
   assert.equal(scene.calls.fetched.length, 0, 'no API call is made without Telegram');
+});
+
+
+test('settings shows both languages and keeps profile draft when returning', async () => {
+  const scene = await runApp();
+  const name = {value:'Draft name'}, wish = {value:'Draft wish'};
+  scene.elements.set('profile-name', name); scene.elements.set('profile-wish', wish);
+  vm.runInContext("currentScreen = async () => { document.getElementById('profile-name').value = 'old'; document.getElementById('profile-wish').value = 'old'; }", scene.context);
+  scene.elements.set('settings-back', { addEventListener(type, fn) { this.handler = fn; } });
+  scene.elements.get('settings-open').listeners.click();
+  assert.match(scene.root.innerHTML, /data-lang="ru"/);
+  assert.match(scene.root.innerHTML, /data-lang="en"/);
+  await scene.elements.get('settings-back').handler();
+  assert.equal(name.value, 'Draft name'); assert.equal(wish.value, 'Draft wish');
+});
+
+test('language persists only after server confirms it', async () => {
+  const scene = await runApp();
+  vm.runInContext("me = {id: 1, language: 'en'}", scene.context);
+  scene.sandbox.fetch = async () => ({ok:false,json:async()=>({error:'offline'})});
+  await assert.rejects(vm.runInContext("setLanguage('ru')", scene.context));
+  assert.equal(scene.document.documentElement.lang, 'en');
+  assert.equal(scene.storage.get('santa-lang'), undefined);
+  scene.sandbox.fetch = async () => ({ok:true,json:async()=>({language:'ru'})});
+  await vm.runInContext("setLanguage('ru')", scene.context);
+  assert.equal(scene.document.documentElement.lang, 'ru');
+  assert.equal(scene.storage.get('santa-lang'), 'ru');
+});
+
+test('settings preserves a new game name', async () => {
+  const scene = await runApp();
+  const name = {value: 'Winter friends'};
+  scene.elements.set('group-name', name);
+  scene.elements.set('settings-back', { addEventListener(type, fn) { this.handler = fn; } });
+  vm.runInContext("currentScreen = async () => { document.getElementById('group-name').value = ''; }", scene.context);
+  scene.elements.get('settings-open').listeners.click();
+  await scene.elements.get('settings-back').handler();
+  assert.equal(name.value, 'Winter friends');
 });

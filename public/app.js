@@ -7,6 +7,9 @@ const notice = document.getElementById('notice');
 const dictionaries = window.SANTAI18N;
 let me = null;
 let lang = 'ru';
+let currentScreen = () => home();
+let avatarURLs = [];
+function clearAvatarURLs() { avatarURLs.forEach(URL.revokeObjectURL); avatarURLs = []; }
 
 // --- Localisation ------------------------------------------------------------
 const stored = () => {
@@ -19,7 +22,7 @@ function detectLanguage() {
   // An explicit ?lang= in the URL wins, then the user's saved choice, then what
   // the server stored for them; Telegram's client language is the last hint.
   const asked = new URLSearchParams(location.search).get('lang');
-  const candidates = [asked, stored(), me?.language, tg?.initDataUnsafe?.user?.language_code, navigator.language];
+  const candidates = [asked, me?.language, stored(), tg?.initDataUnsafe?.user?.language_code, navigator.language];
   for (const value of candidates) {
     const base = String(value || '').toLowerCase().split(/[-_]/)[0];
     if (base === 'ru' || base === 'en') return base;
@@ -37,16 +40,13 @@ function applyShell() {
   document.getElementById('brand-tagline').textContent = t('brandTagline');
   document.getElementById('footer-text').textContent = t('footer');
   document.title = t('brandTitle');
-  document.querySelectorAll('#lang-switch button').forEach(button => {
-    button.setAttribute('aria-pressed', String(button.dataset.lang === lang));
-  });
+  document.getElementById('settings-open').setAttribute('aria-label', t('appSettings'));
 }
 async function setLanguage(next, { persist = true } = {}) {
+  if (persist && me) { await api('/me/language', 'PATCH', { language: next }); me.language = next; }
   lang = next;
   applyShell();
   if (persist) remember(next);
-  // The server stores the choice too, so bot messages switch language as well.
-  if (persist && me) await api('/me/language', 'PATCH', { language: next }).catch(() => {});
 }
 
 // --- Helpers -----------------------------------------------------------------
@@ -105,6 +105,7 @@ const on = (id, event, fn) => document.getElementById(id)?.addEventListener(even
 
 // --- Screens -----------------------------------------------------------------
 async function home() {
+  currentScreen = () => home(); clearAvatarURLs();
   showNotice('');
   root.innerHTML = `<div class="loading">${t('loading')}</div>`;
   const groups = await api('/groups');
@@ -117,6 +118,7 @@ async function home() {
 }
 
 function createForm() {
+  currentScreen = () => createForm(); clearAvatarURLs();
   showNotice('');
   root.innerHTML = `<button id="back" class="button text back">${t('backAll')}</button><div class="title-row"><div><div class="eyebrow" style="color:#9c765a">${t('newAdventure')}</div><h1>${t('createTitle')}</h1><p class="muted">${t('createHint')}</p></div></div><form id="create-form" class="card form-stack"><div class="field"><label for="group-name">${t('nameLabel')}</label><input id="group-name" name="name" placeholder="${t('namePlaceholder')}" maxlength="80" required></div><button class="button full" type="submit">${t('createTitle')}</button></form>`;
   on('back', 'click', () => home().catch(e => showNotice(e.message)));
@@ -135,7 +137,7 @@ function memberRow(m, g) {
   const kick = !g.started && g.is_owner && !isMe
     ? `<span class="actions-inline"><button class="button secondary mini" data-kick="${esc(m.id)}" data-name="${esc(m.name)}">${t('excludeMember')}</button></span>`
     : '';
-  return `<div class="member"><span class="avatar">${esc((m.name || '?').slice(0, 1).toUpperCase())}</span><div><strong>${esc(m.name)}${isMe ? t('you') : ''}</strong><small>${esc(identity(m))}</small></div>${String(m.id) === String(g.owner_id) ? `<span class="owner">${t('organiser')}</span>` : ''}${kick}</div>`;
+  return `<div class="member"><span class="avatar" data-avatar-user="${esc(m.id)}" data-has-avatar="${m.has_avatar ? '1' : '0'}">${esc((m.name || '?').slice(0, 1).toUpperCase())}</span><div><strong>${esc(m.name)}${isMe ? t('you') : ''}</strong><small>${esc(identity(m))}</small></div>${String(m.id) === String(g.owner_id) ? `<span class="owner">${t('organiser')}</span>` : ''}${kick}</div>`;
 }
 
 // Mini-games of this game. The engine ships no games yet, so this renders the
@@ -149,6 +151,7 @@ function minigamesSection(g, rounds) {
 }
 
 async function openGroup(id) {
+  currentScreen = () => openGroup(id); clearAvatarURLs();
   showNotice('');
   root.innerHTML = `<div class="loading">${t('opening')}</div>`;
   const g = await api('/groups/' + encodeURIComponent(id));
@@ -166,12 +169,15 @@ async function openGroup(id) {
   </section>
   ${g.started && g.recipient ? `<section class="card recipient"><div class="eyebrow">${t('yourRecipient')}</div><h2>${esc(g.recipient.name)}</h2><div class="muted">${esc(identity(g.recipient))}</div><div class="divider"></div><strong style="font-size:12px">${t('giftWish')}</strong><p>${esc(g.recipient.wish || t('noWishes'))}</p></section>` : ''}
   <section class="card"><div class="section-head" style="margin:0 0 10px"><h2>${t('members')}</h2><span class="muted">${g.members.length}</span></div>${g.members.map(m => memberRow(m, g)).join('')}</section>
-  <section class="card"><div class="section-head" style="margin:0 0 14px"><h2>${t('aboutYou')}</h2></div><form id="profile" class="form-stack"><div class="field"><label for="profile-name">${t('nameInGame')}</label><input id="profile-name" maxlength="80" required value="${esc(self?.name || '')}" placeholder="${t('howToCall')}"></div><div class="field"><label for="profile-wish">${t('giftWish')}</label><textarea id="profile-wish" maxlength="1000" placeholder="${t('wishPlaceholder')}">${esc(self?.wish || '')}</textarea><p class="hint">${t('wishHint')}</p></div><button class="button secondary full" type="submit">${t('save')}</button></form></section>
+  <section class="card"><div class="section-head" style="margin:0 0 14px"><h2>${t('aboutYou')}</h2></div><form id="profile" class="form-stack"><div class="field"><label>${t('avatarLabel')}</label><div class="avatar-editor"><span class="avatar avatar-large" data-avatar-user="${esc(me.id)}" data-has-avatar="${self?.has_avatar ? '1' : '0'}">${esc((self?.name || '?').slice(0, 1).toUpperCase())}</span><div><label class="button secondary small avatar-upload" for="avatar-file">${t('avatarChoose')}</label><input id="avatar-file" type="file" accept="image/jpeg,image/png,image/webp" class="visually-hidden">${self?.has_avatar ? `<button id="avatar-remove" type="button" class="button text avatar-remove">${t('avatarRemove')}</button>` : ''}</div></div><p class="hint">${t('avatarHint')}</p></div><div class="field"><label for="profile-name">${t('nameInGame')}</label><input id="profile-name" maxlength="80" required value="${esc(self?.name || '')}" placeholder="${t('howToCall')}"></div><div class="field"><label for="profile-wish">${t('giftWish')}</label><textarea id="profile-wish" maxlength="1000" placeholder="${t('wishPlaceholder')}">${esc(self?.wish || '')}</textarea><p class="hint">${t('wishHint')}</p></div><button class="button secondary full" type="submit">${t('save')}</button></form></section>
   ${!g.started && g.is_owner ? `<section class="card"><h2>${t('excludedPairs')}</h2><p class="muted">${t('excludedPairsHint')}</p>${pairs.length ? `<div class="pairs">${pairs.map(pair => `<span class="pair">${esc(pair.a.name)} ⇄ ${esc(pair.b.name)}<button data-unexclude="${esc(pair.b.id)}" title="${t('excludeMember')}">×</button></span>`).join('')}</div>` : ''}<form id="pair" class="stack"><div class="field"><label for="pair-user">${t('member')}</label><select id="pair-user" class="field">${g.members.filter(m => String(m.id) !== String(me.id)).map(m => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('')}</select></div><button class="button secondary full" type="submit">${t('doNotGiftEachOther')}</button></form></section>` : ''}
   ${!g.started ? `<section class="card"><h2>${t('inviteFriends')}</h2><p class="muted">${t('inviteHint')}</p><div class="actions"><button id="invite" class="button secondary full">${t('shareInvite')}</button>${g.is_owner ? `<button id="draw" class="button full">${t('runDraw')}</button><p class="hint">${t('drawHint')}</p>` : ''}<button id="leave" class="button text full" style="color:#8c4e39">${t('leaveGame')}</button></div></section>` : `<section class="card"><p class="muted">${t('drawnNote')}</p>${g.is_owner ? `<button id="redraw" class="button secondary full" style="margin-top:10px">${t('shuffleAgain')}</button>` : ''}</section>`}
   <div id="minigames-slot"></div>`;
 
   on('back', 'click', () => home().catch(e => showNotice(e.message)));
+  loadAvatars(id);
+  on('avatar-file', 'change', e => { const input = e.currentTarget; const file = input.files[0]; if (!file) return; action(input, async () => { try { const name = document.getElementById('profile-name').value, wish = document.getElementById('profile-wish').value; const image = await resizeAvatar(file); await avatarRequest(id, 'POST', image); await openGroup(id); document.getElementById('profile-name').value = name; document.getElementById('profile-wish').value = wish; showNotice(t('avatarSaved')); } finally { input.value = ''; } }); });
+  on('avatar-remove', 'click', e => action(e.currentTarget, async () => { const name = document.getElementById('profile-name').value, wish = document.getElementById('profile-wish').value; await avatarRequest(id, 'DELETE'); await openGroup(id); document.getElementById('profile-name').value = name; document.getElementById('profile-wish').value = wish; showNotice(t('avatarRemoved')); }));
   on('profile', 'submit', e => {
     e.preventDefault();
     action(e.currentTarget.querySelector('button'), async () => {
@@ -289,23 +295,44 @@ async function init() {
   await home();
 }
 
-document.getElementById('lang-switch').addEventListener('click', event => {
-  const button = event.target.closest('[data-lang]');
-  if (!button || button.dataset.lang === lang) return;
-  setLanguage(button.dataset.lang).then(refresh).catch(error => showNotice(error.message));
+function settings(previous = currentScreen) {
+  currentScreen = () => settings(previous); clearAvatarURLs(); showNotice('');
+  root.innerHTML = `<button id="settings-back" class="button text back">${t('settingsBack')}</button><div class="title-row"><h1>${t('appSettings')}</h1></div><section class="card"><h2>${t('languageLabel')}</h2><div class="settings-languages" role="group" aria-label="${t('languageLabel')}"><button type="button" class="button secondary" data-lang="ru" aria-pressed="${lang === 'ru'}">Русский</button><button type="button" class="button secondary" data-lang="en" aria-pressed="${lang === 'en'}">English</button></div></section><section class="card"><h2>${t('themeLabel')}</h2><p class="muted">${t('themeComing')}</p></section>`;
+  on('settings-back', 'click', () => Promise.resolve(previous()).catch(e => showNotice(e.message)));
+  root.querySelectorAll('[data-lang]').forEach(button => button.addEventListener('click', () => action(button, async () => { await setLanguage(button.dataset.lang); settings(previous); })));
+}
+document.getElementById('settings-open').addEventListener('click', () => {
+  const previous = currentScreen;
+  const draft = Object.fromEntries(['profile-name', 'profile-wish', 'group-name'].map(id => [id, document.getElementById(id)?.value]));
+  settings(async () => { await previous(); for (const [id, value] of Object.entries(draft)) { const field = document.getElementById(id); if (value !== undefined && field) field.value = value; } });
 });
-
-// Re-render the current screen in the new language. The start parameter wins,
-// mirroring init(), so deep links keep working after a switch.
-async function refresh() {
-  const start = tg?.initDataUnsafe?.start_param || new URLSearchParams(location.search).get('tgWebAppStartParam');
+async function avatarRequest(id, method, blob) {
+  const response = await fetch('/api/groups/' + encodeURIComponent(id) + '/me/avatar?lang=' + lang, {method, headers:{'X-Telegram-Init-Data':tg?.initData || '', ...(blob ? {'Content-Type':blob.type} : {})}, ...(blob ? {body:blob} : {})});
+  if (!response.ok) { let data; try { data = await response.json(); } catch { data = {}; } throw new Error(data.error || t('genericError')); }
+}
+async function resizeAvatar(file) {
+  if (!['image/jpeg','image/png','image/webp'].includes(file.type)) throw new Error(t('avatarInvalid'));
+  const source = URL.createObjectURL(file);
   try {
-    if (start?.startsWith('group_')) { await openGroup(start.slice(6)); return; }
-    if (!me) { applyShell(); return; }
-    await home();
-  } catch (error) {
-    showNotice(error.message);
-  }
+    const image = new Image(); image.src = source;
+    await new Promise((resolve, reject) => { image.onload = resolve; image.onerror = reject; });
+    const size = Math.min(image.naturalWidth, image.naturalHeight); if (!size) throw new Error();
+    const canvas = document.createElement('canvas'); canvas.width = canvas.height = Math.min(384, size);
+    const ctx = canvas.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(image, (image.naturalWidth-size)/2, (image.naturalHeight-size)/2, size, size, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.8));
+    if (!blob || blob.size > 256 * 1024) throw new Error(); return blob;
+  } catch { throw new Error(t('avatarFailed')); } finally { URL.revokeObjectURL(source); }
+}
+function loadAvatars(groupId) {
+  root.querySelectorAll('[data-avatar-user][data-has-avatar="1"]').forEach(async node => {
+    try {
+      const response = await fetch('/api/groups/' + encodeURIComponent(groupId) + '/members/' + encodeURIComponent(node.dataset.avatarUser) + '/avatar', {headers:{'X-Telegram-Init-Data':tg?.initData || ''}});
+      if (!response.ok) return; const blob = await response.blob(); if (!node.isConnected) return;
+      const url = URL.createObjectURL(blob); avatarURLs.push(url);
+      const img = document.createElement('img'); img.src = url; img.alt = ''; node.replaceChildren(img);
+    } catch { /* initials remain visible if the photo cannot be fetched */ }
+  });
 }
 
 applyShell();

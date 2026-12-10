@@ -73,6 +73,7 @@ CREATE INDEX IF NOT EXISTS exclusions_group ON exclusions(group_id);`;
 // Columns introduced after the first release: [name, DDL].
 const ADDED_COLUMNS = [
   ['users', 'language', 'TEXT'],
+  ['members', 'avatar', 'BLOB'],
   ['groups', 'budget', "TEXT NOT NULL DEFAULT ''"],
   ['groups', 'deadline_at', 'INTEGER'],
   ['groups', 'drawn_at', 'INTEGER'],

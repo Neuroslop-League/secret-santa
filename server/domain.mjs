@@ -39,7 +39,7 @@ export function createDomain({ db, q, all, run, now = () => Date.now() }) {
 
   function membersOf(gameId) {
     return all(
-      'SELECT u.id, u.username, m.name, m.wish, m.recipient_id FROM members m JOIN users u ON u.id=m.user_id WHERE m.group_id=? ORDER BY m.rowid',
+      'SELECT u.id, u.username, m.name, m.wish, m.recipient_id, (m.avatar IS NOT NULL) AS has_avatar FROM members m JOIN users u ON u.id=m.user_id WHERE m.group_id=? ORDER BY m.rowid',
       gameId,
     );
   }
@@ -75,9 +75,9 @@ export function createDomain({ db, q, all, run, now = () => Date.now() }) {
       deadline_at: game.deadline_at ?? null,
       drawn_at: game.drawn_at ?? null,
       wishes_filled: members.filter(member => member.wish).length,
-      members: members.map(({ id, username, name, wish }) => ({ id, username, name, wish })),
+      members: members.map(({ id, username, name, wish, has_avatar }) => ({ id, username, name, wish, has_avatar: !!has_avatar })),
       exclusions: exclusions.map(({ user_id, excluded_user_id }) => ({ user_id, excluded_user_id })),
-      recipient: recipient || null,
+      recipient: recipient ? { id: recipient.id, username: recipient.username, name: recipient.name, wish: recipient.wish, has_avatar: !!recipient.has_avatar } : null,
     };
   }
 

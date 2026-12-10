@@ -52,6 +52,8 @@ const en = {
   },
 
   api: {
+    avatarFormat: 'Only JPEG images are supported',
+    avatarInvalid: 'The image is invalid or its dimensions are too large',
     notFound: 'Not found',
     invalidData: 'Invalid data',
     length: 'Allowed length: {min}–{max} characters',

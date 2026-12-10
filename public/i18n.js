@@ -6,6 +6,7 @@
 // compares them and fails when one language drifts.
 window.SANTAI18N = {
   ru: {
+    appSettings:'Настройки приложения', settingsBack:'← Назад', languageLabel:'Язык', themeLabel:'Тема оформления', themeComing:'Настройка темы появится позже', avatarLabel:'Фотография в этой игре', avatarChoose:'Выбрать фотографию', avatarRemove:'Удалить фотографию', avatarHint:'JPEG, PNG или WebP. Изображение будет уменьшено перед загрузкой.', avatarInvalid:'Выберите изображение JPEG, PNG или WebP.', avatarFailed:'Не удалось обработать изображение.', avatarSaved:'Фотография сохранена.', avatarRemoved:'Фотография удалена.',
     brandTitle: 'Тайный Санта',
     brandTagline: 'Время дарить радость',
     footer: 'С любовью и немного магии',
@@ -95,6 +96,7 @@ window.SANTAI18N = {
     minigamesHint: 'Раунды проходят внутри этой игры и видны только её участникам.',
   },
   en: {
+    appSettings:'App settings', settingsBack:'← Back', languageLabel:'Language', themeLabel:'Appearance', themeComing:'Theme settings are coming later', avatarLabel:'Photo in this game', avatarChoose:'Choose a photo', avatarRemove:'Remove photo', avatarHint:'JPEG, PNG or WebP. The image is resized before upload.', avatarInvalid:'Choose a JPEG, PNG or WebP image.', avatarFailed:'Could not process the image.', avatarSaved:'Photo saved.', avatarRemoved:'Photo removed.',
     brandTitle: 'Secret Santa',
     brandTagline: 'A time for giving joy',
     footer: 'Made with love and a little magic',
