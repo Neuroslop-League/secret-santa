@@ -31,16 +31,21 @@ jobs:
         run: docker build -t secret-santa:ci .
       - name: Smoke test the image
         run: |
+          set -x
           docker run -d --name santa-smoke -p 3000:3000 \
             -e BOT_TOKEN=1:TEST -e BOT_USERNAME=test_bot \
             -e APP_URL=http://127.0.0.1:3000 -e BOT_POLLING=false \
-            -e DATABASE_PATH=/data/santa.sqlite secret-santa:ci
+            -e DATABASE_PATH=/data/santa.sqlite -e NODE_ENV=production \
+            secret-santa:ci
+          ok=0
           for i in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:3000/healthz; then exit 0; fi
+            if curl -fsS http://127.0.0.1:3000/healthz; then ok=1; break; fi
             sleep 1
           done
+          # Always show the container state so a failure is diagnosable.
+          docker ps -a
           docker logs santa-smoke
-          exit 1
+          if [ "$ok" != 1 ]; then echo "healthz did not answer"; exit 1; fi
       - name: Stop container
         if: always()
         run: docker rm -f santa-smoke || true
