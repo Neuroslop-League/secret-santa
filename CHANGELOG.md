@@ -6,6 +6,32 @@
 
 ## [Unreleased]
 
+## [1.2.0] — 2026-12-10
+
+### Added
+
+- Движок мини-игр (`server/minigames.mjs`): реестр игр, раунды внутри игры
+  «Тайный Санта», жизненный цикл `open → running → finished`. Сами игры в
+  поставку не входят.
+- API мини-игр: `GET /api/minigames`, `GET|POST /api/groups/:id/minigames`,
+  `GET /api/groups/:id/minigames/:roundId` и `…/join|start|act|finish`.
+- Английский язык интерфейса: каталоги `server/locales/{ru,en}.mjs`,
+  переключатель `RU`/`EN` в мини-приложении, команда `/language` в боте.
+- `PATCH /api/me/language`; в `GET /api/me` добавлены `language` и `languages`;
+  запросы API понимают `?lang=` и `Accept-Language`.
+- Меню команд бота регистрируется на двух языках (`setMyCommands` с
+  `language_code`).
+- Тесты движка мини-игр, полноты словарей, двуязычных ответов бота,
+  смешанных языков в уведомлениях и запуска мини-приложения без Telegram.
+
+### Changed
+
+- Все пользовательские тексты сервера вынесены в каталоги локализации; ошибки
+  несут `{status, code, params}` и рендерятся на языке читателя. Уведомления
+  приходят на языке получателя, а не инициатора.
+- Схема БД: колонка `users.language`, таблицы `minigame_rounds` и
+  `minigame_players`, индексы к ним — аддитивно, база обновляется при старте.
+
 ## [1.1.0] — 2026-12-10
 
 ### Added
