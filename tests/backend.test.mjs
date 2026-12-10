@@ -76,6 +76,7 @@ test('authentication, membership and private draw', async () => {
   assert.equal(status, 200);
   const id = g.id;
   const invite = g.invite_token;
+  assert.equal(g.invite_url, `https://t.me/test_bot?startapp=${invite}`);
   // New fields are present and default sensibly.
   assert.equal(g.budget, '');
   assert.equal(g.deadline_at, null);

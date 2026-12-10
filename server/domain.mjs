@@ -132,6 +132,8 @@ export function createDomain({ db, q, all, run, now = () => Date.now() }) {
       run('DELETE FROM reminders WHERE group_id=? AND user_id=?', gameId, userId);
       run('DELETE FROM members WHERE group_id=? AND user_id=?', gameId, userId);
       if (remaining.length === 0) {
+        run('DELETE FROM minigame_players WHERE round_id IN (SELECT id FROM minigame_rounds WHERE group_id=?)', gameId);
+        run('DELETE FROM minigame_rounds WHERE group_id=?', gameId);
         run('DELETE FROM reminders WHERE group_id=?', gameId);
         run('DELETE FROM groups WHERE id=?', gameId);
         db.exec('COMMIT');

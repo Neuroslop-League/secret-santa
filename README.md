@@ -33,17 +33,20 @@ Telegram ── t.me/<бот>?startapp=… ──▶ мини-приложени
 | `server/i18n.mjs`, `server/locales/` | Локализация: каталоги ru/en для бота, API и уведомлений |
 | `server/minigames.mjs` | Движок мини-игр: реестр, раунды, изоляция данных по играм |
 | `server/db.mjs` | Схема, миграции и подключение к SQLite |
-| `public/` | Мини-приложение (HTML/CSS/JS, без сборки) |
+| `package.json`, `.nvmrc` | Версия, npm-скрипты и требуемая версия Node.js |
+| `.github/workflows/` | CI: тесты на Node 24 и Docker smoke-тест |
+| `LICENSE`, `CHANGELOG.md` | MIT-лицензия и история версий |
+| `public/` | Мини-приложение: разметка, стили, логика, снегопад и переключение RU/EN |
 | `tests/backend.test.mjs` | Интеграционные тесты API на `node:test` |
 | `tests/commands.test.mjs` | Тесты команд бота на `node:test` |
 | `tests/domain.test.mjs` | Тесты правил игры, миграций и напоминаний |
 | `tests/minigames.test.mjs` | Тесты движка мини-игр |
 | `tests/i18n.test.mjs` | Полнота словарей и подстановок |
-| `tests/frontend.test.mjs` | Проверка мини-приложения без браузера |
+| `tests/frontend.test.mjs` | Тесты разметки, снегопада и запуска Mini App |
 | `deploy/install.sh` | Установщик: пользователь, каталоги, systemd, nginx, TLS, таймеры |
 | `deploy/nginx/` | Шаблоны nginx: HTTP-only, HTTPS, ACME companion |
 | `deploy/systemd/` | Юниты службы, автообновления и резервного копирования |
-| `scripts/` | Автообновление из Git, бэкап SQLite, снимок базы |
+| `scripts/` | Автообновление из Git, бэкап SQLite, снимок базы, проверка deploy-скриптов |
 | `Dockerfile`, `compose.yaml` | Альтернативный запуск в Docker |
 | `docs/` | Подробная документация |
 
@@ -77,16 +80,23 @@ sudo ./deploy/install.sh \
 | [docs/NGINX.md](docs/NGINX.md) | Reverse proxy: режимы TLS, Cloudflare, свой сертификат |
 | [docs/SYSTEMD.md](docs/SYSTEMD.md) | Службы и таймеры, журналы, ручное управление |
 | [docs/AUTO-UPDATE.md](docs/AUTO-UPDATE.md) | Автообновление из Git: ключи, расписание, откат |
+| [docs/UPGRADING.md](docs/UPGRADING.md) | Обновление между версиями, миграции и откат |
 | [docs/BACKUP.md](docs/BACKUP.md) | Резервное копирование и восстановление базы |
-| [docs/OPERATIONS.md](docs/OPERATIONS.md) | Эксплуатация: смена токена, домена, диагностика |
+| [docs/OPERATIONS.md](docs/OPERATIONS.md) | Эксплуатация: смена токена, домена, диагностика, алерты |
 | [docs/CONFIGURATION.md](docs/CONFIGURATION.md) | Все переменные окружения и флаги установщика |
 | [docs/BOT-COMMANDS.md](docs/BOT-COMMANDS.md) | Команды бота: весь сценарий в чате |
 | [docs/API.md](docs/API.md) | HTTP API мини-приложения |
+| [docs/openapi.yaml](docs/openapi.yaml) | OpenAPI-описание HTTP API |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Как устроено приложение, БД и миграции |
+| [docs/FRONTEND.md](docs/FRONTEND.md) | Устройство Mini App: экраны, поток данных, снегопад |
 | [docs/SECURITY.md](docs/SECURITY.md) | Модель угроз, секреты, что делать при утечке |
+| [docs/PRIVACY.md](docs/PRIVACY.md) | Какие данные хранятся, сроки и удаление |
 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Частые проблемы и их решения |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Локальный запуск, тесты, стиль кода |
-| [docs/VERSIONING.md](docs/VERSIONING.md) | Правила версионирования: SemVer, теги, релизы, совместимость |
+| [docs/CI.md](docs/CI.md) | Что проверяет CI и как повторить локально |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Как участвовать: PR, тесты, коммиты, стиль |
+| [docs/VERSIONING.md](docs/VERSIONING.md) | Правила версионирования: SemVer, теги, совместимость |
+| [docs/RELEASES.md](docs/RELEASES.md) | Практический сценарий выпуска, теги и проверка после релиза |
 | [CHANGELOG.md](CHANGELOG.md) | История изменений |
 
 ## Управление после установки

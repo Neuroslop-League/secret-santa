@@ -186,7 +186,10 @@ async function handleApi(req, res, path) {
       throw error(err.status || 500, 'errors.internal');
     }
   };
-  const view = game => domain.groupView(game, uid);
+  const view = game => ({
+    ...domain.groupView(game, uid),
+    invite_url: `https://t.me/${botUsername}?startapp=${game.invite_token}`,
+  });
   let out;
 
   if (path === '/api/me' && req.method === 'GET') {

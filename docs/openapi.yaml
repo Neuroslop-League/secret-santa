@@ -1,0 +1,1184 @@
+openapi: 3.0.3
+info:
+  title: Secret Santa API
+  description: |
+    HTTP API мини-приложения «Тайный Санта».
+
+    Все эндпоинты, кроме `/healthz`, требуют заголовок
+    `X-Telegram-Init-Data` с подписанными данными Telegram Web App.
+    Формат и проверка подписи описаны в `docs/API.md`.
+
+    Все авторизованные запросы принимают `?lang=ru|en`; без параметра язык
+    берётся из профиля, затем из `Accept-Language`, иначе русский. Тексты
+    ошибок локализованы, поле `code` стабильно для клиентских переводов.
+
+    Версия этого документа — 1.0.0. Версия приложения хранится в
+    `package.json` и не дублируется здесь.
+  version: 1.0.0
+servers:
+  - url: https://santa.example.com
+    description: Продакшен (замените на свой домен)
+  - url: http://127.0.0.1:3000
+    description: Локальный запуск
+security:
+  - TelegramInitData: []
+tags:
+  - name: Service
+    description: Служебные проверки
+  - name: User
+    description: Текущий пользователь
+  - name: Games
+    description: Игры и приглашения
+  - name: Membership
+    description: Участники, выход и исключение
+  - name: Draw
+    description: Жеребьёвка
+  - name: Settings
+    description: Настройки игры и напоминания
+  - name: Localization
+    description: Язык пользователя
+  - name: MiniGames
+    description: Мини-игры внутри игры «Тайный Санта»
+paths:
+  /healthz:
+    get:
+      tags: [Service]
+      summary: Живость службы
+      description: Без авторизации. Проверяет, что процесс и SQLite отвечают.
+      operationId: health
+      security: []
+      responses:
+        '200':
+          description: Сервис работает
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /api/me:
+    get:
+      tags: [User]
+      summary: Текущий пользователь
+      operationId: getMe
+      responses:
+        '200':
+          description: Пользователь из подписанных данных Telegram
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/me/language:
+    patch:
+      tags: [Localization]
+      summary: Выбрать язык
+      description: |
+        Сохраняет язык пользователя. Он же используется для сообщений бота и
+        уведомлений. Значение вне `ru`/`en` — `400`.
+      operationId: setLanguage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LanguageRequest'
+      responses:
+        '200':
+          description: Сохранённый язык
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LanguageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+
+  /api/groups:
+    get:
+      tags: [Games]
+      summary: Игры пользователя
+      description: Сначала новые.
+      operationId: listGames
+      responses:
+        '200':
+          description: Список игр
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Group'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags: [Games]
+      summary: Создать игру
+      description: Создатель сразу становится участником и организатором.
+      operationId: createGame
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateGroupRequest'
+      responses:
+        '200':
+          description: Созданная игра
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Group'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+
+  /api/groups/join:
+    post:
+      tags: [Games]
+      summary: Присоединиться по приглашению
+      description: Повторный вход того же участника идемпотентен.
+      operationId: joinGame
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JoinRequest'
+      responses:
+        '200':
+          description: Игра, в которой теперь состоит пользователь
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Group'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/groups/{id}:
+    parameters:
+      - $ref: '#/components/parameters/GameId'
+    get:
+      tags: [Games]
+      summary: Игра
+      description: Доступна только участнику игры.
+      operationId: getGame
+      responses:
+        '200':
+          description: Игра для текущего пользователя
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Group'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [Settings]
+      summary: Изменить настройки игры
+      description: Только организатор. Не переданное поле не меняется.
+      operationId: updateGame
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateGroupRequest'
+      responses:
+        '200':
+          description: Обновлённая игра
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Group'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+
+  /api/groups/{id}/details:
+    parameters:
+      - $ref: '#/components/parameters/GameId'
+    patch:
+      tags: [Settings]
+      summary: Изменить настройки игры (устаревший алиас)
+      description: То же, что `PATCH /api/groups/{id}`. Оставлен для совместимости.
+      operationId: updateGameDetails
+      deprecated: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateGroupRequest'
+      responses:
+        '200':
+          description: Обновлённая игра
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Group'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+
+  /api/groups/{id}/me:
+    parameters:
+      - $ref: '#/components/parameters/GameId'
+    patch:
+      tags: [Membership]
+      summary: Изменить своё имя и пожелание
+      description: Не переданное поле не меняется.
+      operationId: updateMe
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateProfileRequest'
+      responses:
+        '200':
+          description: Игра с обновлённым профилем
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Group'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+
+  /api/groups/{id}/draw:
+    parameters:
+      - $ref: '#/components/parameters/GameId'
+    post:
+      tags: [Draw]
+      summary: Провести жеребьёвку
+      description: |
+        Только организатор, только один раз, минимум два участника.
+        Учитывает исключения пар; при несовместимых ограничениях игра
+        остаётся неизменной.
+      operationId: draw
+      responses:
+        '200':
+          description: Игра после жеребьёвки
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Group'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/groups/{id}/redraw:
+    parameters:
+      - $ref: '#/components/parameters/GameId'
+    post:
+      tags: [Draw]
+      summary: Перемешать заново
+      description: Только организатор и только после жеребьёвки. Не чаще раза в 10 минут.
+      operationId: redraw
+      responses:
+        '200':
+          description: Игра после повторной жеребьёвки
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Group'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/groups/{id}/leave:
+    parameters:
+      - $ref: '#/components/parameters/GameId'
+    post:
+      tags: [Membership]
+      summary: Покинуть игру
+      description: |
+        Только до жеребьёвки. При выходе организатора владение переходит самому
+        раннему оставшемуся участнику. Если уходит последний участник, игра
+        удаляется.
+      operationId: leaveGame
+      responses:
+        '200':
+          description: Игра без вышедшего участника или флаг удаления
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LeaveResult'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/groups/{id}/kick:
+    parameters:
+      - $ref: '#/components/parameters/GameId'
+    post:
+      tags: [Membership]
+      summary: Исключить участника
+      description: Только организатор и только до жеребьёвки. Себя исключить нельзя.
+      operationId: kickMember
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserIdRequest'
+      responses:
+        '200':
+          description: Игра без исключённого участника
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Group'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+
+  /api/groups/{id}/exclude:
+    parameters:
+      - $ref: '#/components/parameters/GameId'
+    post:
+      tags: [Settings]
+      summary: Запретить пару
+      description: |
+        Запрещает двум участникам дарить друг другу (взаимно). Только
+        организатор и только до жеребьёвки. `remove: true` снимает ограничение.
+      operationId: excludePair
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExcludeRequest'
+      responses:
+        '200':
+          description: Игра с обновлёнными исключениями
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Group'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+
+  /api/groups/{id}/remind:
+    parameters:
+      - $ref: '#/components/parameters/GameId'
+    post:
+      tags: [Settings]
+      summary: Напомнить о пожеланиях
+      description: Только организатор и только до жеребьёвки. Пишет участникам без пожелания.
+      operationId: remind
+      responses:
+        '200':
+          description: Игра и число отправленных напоминаний
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RemindResult'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/minigames:
+    get:
+      tags: [MiniGames]
+      summary: Каталог мини-игр
+      description: Игры, зарегистрированные движком. Сейчас поставка пустая.
+      operationId: listMiniGames
+      responses:
+        '200':
+          description: Доступные мини-игры
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MiniGameCatalog'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/groups/{id}/minigames:
+    parameters:
+      - $ref: '#/components/parameters/GameId'
+    get:
+      tags: [MiniGames]
+      summary: Мини-игры и раунды игры
+      description: Раунды видны только участникам этой игры.
+      operationId: listGroupMiniGames
+      responses:
+        '200':
+          description: Каталог и раунды текущей игры
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GroupMiniGames'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [MiniGames]
+      summary: Создать раунд
+      description: |
+        Только организатор. Пока движок не зарегистрировал ни одной игры,
+        отвечает `409` с кодом `minigames.createDisabled`.
+      operationId: createMiniGameRound
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateRoundRequest'
+      responses:
+        '200':
+          description: Созданный раунд
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MiniGameRoundCreated'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+
+  /api/groups/{id}/minigames/{roundId}:
+    parameters:
+      - $ref: '#/components/parameters/GameId'
+      - $ref: '#/components/parameters/RoundId'
+    get:
+      tags: [MiniGames]
+      summary: Раунд глазами игрока
+      description: Общие поля, приватный `view` и общий `public`.
+      operationId: getMiniGameRound
+      responses:
+        '200':
+          description: Раунд
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MiniGameRound'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/groups/{id}/minigames/{roundId}/act:
+    parameters:
+      - $ref: '#/components/parameters/GameId'
+      - $ref: '#/components/parameters/RoundId'
+    post:
+      tags: [MiniGames]
+      summary: Ход игрока
+      description: |
+        Выполняет действие, объявленное мини-игрой. Неизвестное действие —
+        `400` с кодом `minigames.actionUnknown`.
+      operationId: actMiniGameRound
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RoundActionRequest'
+      responses:
+        '200':
+          description: Раунд после действия
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MiniGameRound'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+
+  /api/groups/{id}/minigames/{roundId}/join:
+    parameters:
+      - $ref: '#/components/parameters/GameId'
+      - $ref: '#/components/parameters/RoundId'
+    post:
+      tags: [MiniGames]
+      summary: Записаться в раунд
+      operationId: joinMiniGameRound
+      responses:
+        '200':
+          description: Раунд после записи
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MiniGameRound'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/groups/{id}/minigames/{roundId}/start:
+    parameters:
+      - $ref: '#/components/parameters/GameId'
+      - $ref: '#/components/parameters/RoundId'
+    post:
+      tags: [MiniGames]
+      summary: Начать раунд
+      description: Только создатель; нужно минимум `min_players` участников.
+      operationId: startMiniGameRound
+      responses:
+        '200':
+          description: Запущенный раунд
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MiniGameRound'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/groups/{id}/minigames/{roundId}/finish:
+    parameters:
+      - $ref: '#/components/parameters/GameId'
+      - $ref: '#/components/parameters/RoundId'
+    post:
+      tags: [MiniGames]
+      summary: Завершить раунд
+      description: Только создатель; завершённый раунд неизменяем.
+      operationId: finishMiniGameRound
+      responses:
+        '200':
+          description: Завершённый раунд
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MiniGameRound'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+components:
+  securitySchemes:
+    TelegramInitData:
+      type: apiKey
+      in: header
+      name: X-Telegram-Init-Data
+      description: |
+        Подписанные Telegram данные: `query_id=…&user=…&auth_date=…&hash=…`.
+        Срок жизни — сутки; подпись проверяется на сервере.
+
+  parameters:
+    GameId:
+      name: id
+      in: path
+      required: true
+      description: Идентификатор игры
+      schema:
+        type: integer
+        format: int64
+        minimum: 1
+    RoundId:
+      name: roundId
+      in: path
+      required: true
+      description: Идентификатор раунда мини-игры
+      schema:
+        type: integer
+        format: int64
+        minimum: 1
+
+  responses:
+    BadRequest:
+      description: Неверный JSON, тип, длина поля или невозможная операция
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthorized:
+      description: Нет или неверна подпись Telegram, истекла сессия
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Forbidden:
+      description: Действие доступно только организатору
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: Игры нет, нет доступа или приглашение недействительно
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Conflict:
+      description: Игра уже началась, приглашение закрыто или повторная жеребьёвка слишком рано
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    PayloadTooLarge:
+      description: Тело запроса больше 16 КиБ
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    TooManyRequests:
+      description: Превышен лимит запросов
+      headers:
+        Retry-After:
+          description: Через сколько секунд повторить
+          schema:
+            type: integer
+            example: 60
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ServerError:
+      description: Внутренняя ошибка; подробности только в журнале
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+  schemas:
+    Health:
+      type: object
+      required: [status, uptime, polling, last_poll_at]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+        uptime:
+          type: integer
+          description: Секунды с запуска процесса
+        polling:
+          type: boolean
+          description: Включён ли long polling бота
+        last_poll_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: Время последнего успешного getUpdates
+      example:
+        status: ok
+        uptime: 42
+        polling: true
+        last_poll_at: '2026-12-10T19:34:11.899Z'
+
+    User:
+      type: object
+      required: [id, username, first_name, language, languages]
+      properties:
+        id:
+          type: integer
+          format: int64
+        username:
+          type: string
+          nullable: true
+        first_name:
+          type: string
+        language:
+          type: string
+          enum: [ru, en]
+          description: Сохранённый язык пользователя
+        languages:
+          type: array
+          items:
+            type: string
+            enum: [ru, en]
+          description: Поддерживаемые языки
+
+    LanguageRequest:
+      type: object
+      required: [language]
+      properties:
+        language:
+          type: string
+          enum: [ru, en]
+
+    LanguageResponse:
+      type: object
+      required: [language]
+      properties:
+        language:
+          type: string
+          enum: [ru, en]
+
+    Member:
+      type: object
+      required: [id, username, name, wish]
+      properties:
+        id:
+          type: integer
+          format: int64
+        username:
+          type: string
+          nullable: true
+        name:
+          type: string
+          maxLength: 80
+        wish:
+          type: string
+          maxLength: 1000
+
+    Exclusion:
+      type: object
+      required: [user_id, excluded_user_id]
+      properties:
+        user_id:
+          type: integer
+          format: int64
+        excluded_user_id:
+          type: integer
+          format: int64
+
+    Group:
+      type: object
+      required:
+        - id
+        - name
+        - owner_id
+        - is_owner
+        - started
+        - invite_token
+        - invite_url
+        - budget
+        - deadline_at
+        - drawn_at
+        - wishes_filled
+        - members
+        - exclusions
+        - recipient
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+          maxLength: 80
+        owner_id:
+          type: integer
+          format: int64
+        is_owner:
+          type: boolean
+        started:
+          type: boolean
+        invite_token:
+          type: string
+        invite_url:
+          type: string
+          description: 'Ссылка вида https://t.me/<бот>?startapp=<токен>'
+        budget:
+          type: string
+          maxLength: 80
+          description: Пустая строка, если бюджет не задан
+        deadline_at:
+          type: integer
+          format: int64
+          nullable: true
+          description: Unix-время дедлайна (Europe/Moscow при вводе/выводе)
+        drawn_at:
+          type: integer
+          format: int64
+          nullable: true
+          description: Unix-время последней жеребьёвки
+        wishes_filled:
+          type: integer
+          description: Сколько участников заполнили пожелание
+        members:
+          type: array
+          items:
+            $ref: '#/components/schemas/Member'
+        exclusions:
+          type: array
+          items:
+            $ref: '#/components/schemas/Exclusion'
+        recipient:
+          allOf:
+            - $ref: '#/components/schemas/Member'
+          nullable: true
+          description: Получатель текущего пользователя; null до жеребьёвки
+
+    CreateGroupRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+
+    JoinRequest:
+      type: object
+      required: [token]
+      properties:
+        token:
+          type: string
+          minLength: 1
+          maxLength: 64
+
+    UpdateGroupRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        budget:
+          type: string
+          maxLength: 80
+        deadline_at:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+          description: null убирает дедлайн
+
+    UpdateProfileRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        wish:
+          type: string
+          maxLength: 1000
+
+    UserIdRequest:
+      type: object
+      required: [user_id]
+      properties:
+        user_id:
+          type: integer
+          format: int64
+
+    ExcludeRequest:
+      type: object
+      required: [user_id]
+      properties:
+        user_id:
+          type: integer
+          format: int64
+          description: Второй участник пары
+        remove:
+          type: boolean
+          default: false
+          description: true — снять ограничение
+
+    DeletedGame:
+      type: object
+      required: [deleted, id]
+      properties:
+        deleted:
+          type: boolean
+          enum: [true]
+        id:
+          type: integer
+          format: int64
+
+    LeaveResult:
+      oneOf:
+        - $ref: '#/components/schemas/Group'
+        - $ref: '#/components/schemas/DeletedGame'
+
+    RemindResult:
+      allOf:
+        - $ref: '#/components/schemas/Group'
+        - type: object
+          required: [reminded]
+          properties:
+            reminded:
+              type: integer
+              description: Сколько участников получили напоминание
+
+    LocalizedText:
+      type: object
+      required: [ru]
+      properties:
+        ru:
+          type: string
+        en:
+          type: string
+
+    MiniGame:
+      type: object
+      required: [id, title, min_players, max_players, actions]
+      properties:
+        id:
+          type: string
+          pattern: '^[a-z0-9][a-z0-9-]{1,31}$'
+        title:
+          $ref: '#/components/schemas/LocalizedText'
+        min_players:
+          type: integer
+          minimum: 2
+        max_players:
+          type: integer
+          nullable: true
+        actions:
+          type: array
+          items:
+            type: string
+
+    MiniGameCatalog:
+      type: object
+      required: [games]
+      properties:
+        games:
+          type: array
+          items:
+            $ref: '#/components/schemas/MiniGame'
+
+    MiniGamePlayer:
+      type: object
+      required: [id, score]
+      properties:
+        id:
+          type: integer
+          format: int64
+        score:
+          type: integer
+
+    MiniGameRound:
+      type: object
+      required:
+        - id
+        - group_id
+        - game
+        - title
+        - status
+        - created_by
+        - is_creator
+        - players
+        - joined
+        - started_at
+        - finished_at
+      properties:
+        id:
+          type: integer
+          format: int64
+        group_id:
+          type: integer
+          format: int64
+        game:
+          type: string
+        title:
+          $ref: '#/components/schemas/LocalizedText'
+        status:
+          type: string
+          enum: [open, running, finished]
+        created_by:
+          type: integer
+          format: int64
+        is_creator:
+          type: boolean
+        players:
+          type: array
+          items:
+            $ref: '#/components/schemas/MiniGamePlayer'
+        joined:
+          type: boolean
+          description: Состоит ли текущий пользователь в раунде
+        started_at:
+          type: integer
+          format: int64
+          nullable: true
+        finished_at:
+          type: integer
+          format: int64
+          nullable: true
+        view:
+          type: object
+          additionalProperties: true
+          description: Приватная часть, которую определяет мини-игра
+        public:
+          type: object
+          nullable: true
+          additionalProperties: true
+          description: Общая часть, которую определяет мини-игра
+
+    MiniGameRoundCreated:
+      type: object
+      required: [id, group_id, game, status, state, created_by, created_at]
+      properties:
+        id:
+          type: integer
+          format: int64
+        group_id:
+          type: integer
+          format: int64
+        game:
+          type: string
+        status:
+          type: string
+          enum: [open, running, finished]
+        state:
+          type: object
+          additionalProperties: true
+        created_by:
+          type: integer
+          format: int64
+        created_at:
+          type: integer
+          format: int64
+        started_at:
+          type: integer
+          format: int64
+          nullable: true
+        finished_at:
+          type: integer
+          format: int64
+          nullable: true
+
+    GroupMiniGames:
+      type: object
+      required: [games, rounds]
+      properties:
+        games:
+          type: array
+          items:
+            $ref: '#/components/schemas/MiniGame'
+        rounds:
+          type: array
+          items:
+            $ref: '#/components/schemas/MiniGameRound'
+
+    CreateRoundRequest:
+      type: object
+      required: [game]
+      properties:
+        game:
+          type: string
+        settings:
+          type: object
+          default: {}
+          additionalProperties: true
+
+    RoundActionRequest:
+      type: object
+      required: [action]
+      properties:
+        action:
+          type: string
+          maxLength: 32
+        input:
+          type: object
+          default: {}
+          additionalProperties: true
+
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+          description: Текст на языке запроса
+        code:
+          type: string
+          description: Стабильный ключ для клиентского перевода, если он известен
+      example:
+        error: Группа не найдена
+        code: errors.groupNotFound

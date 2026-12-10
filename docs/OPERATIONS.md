@@ -69,6 +69,10 @@ sudo systemctl stop secret-santa
 sudo -u secret-santa node -e '
 const {DatabaseSync}=require("node:sqlite");
 const d=new DatabaseSync("/opt/secret-santa/data/santa.sqlite");
+d.prepare("delete from minigame_players where round_id in (select id from minigame_rounds where group_id=?)").run(<id>);
+d.prepare("delete from minigame_rounds where group_id=?").run(<id>);
+d.prepare("delete from reminders where group_id=?").run(<id>);
+d.prepare("delete from exclusions where group_id=?").run(<id>);
 d.prepare("delete from members where group_id=?").run(<id>);
 d.prepare("delete from groups where id=?").run(<id>);'
 sudo systemctl start secret-santa
@@ -148,6 +152,30 @@ curl -fsS https://santa.example.com/healthz | jq .
 systemctl list-timers 'secret-santa*'
 journalctl -u secret-santa-update --since yesterday | grep -E 'Обновление|Откат'
 ```
+
+## Уведомления администратора
+
+Бот присылает в Telegram результаты автообновления (успех или откат), а также
+алерты сервера: ответы `500` и сбои отправки уведомлений участникам.
+
+1. Напишите боту `/start` из аккаунта, который будет получать алерты, или
+   добавьте бота в нужную группу: Telegram не позволяет боту писать первым.
+2. Узнайте chat ID (например, через `@userinfobot` или `getUpdates`).
+3. Добавьте в `/etc/secret-santa/secret-santa.env`:
+   `TELEGRAM_ADMIN_CHAT_ID=123456789`.
+4. Перезапустите службу: `sudo systemctl restart secret-santa`.
+5. Проверьте доставку прямым запросом к Bot API:
+
+```bash
+curl -fsS -X POST "https://api.telegram.org/bot<TOKEN>/sendMessage" \
+  -d chat_id=<CHAT_ID> -d text=test
+```
+
+Либо дождитесь ближайшего автообновления: после него придёт сообщение.
+
+Серверные алерты ограничены одним сообщением в минуту на тему. Если сообщения
+не приходят, проверьте журнал `journalctl -u secret-santa`, правильность chat ID
+и что бот не заблокирован в этом чате.
 
 ## Обновление вручную
 

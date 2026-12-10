@@ -32,7 +32,7 @@ npm run check     # синтаксис всех серверных модуле�
 ```
 
 CI (`.github/workflows/ci.yml`) гоняет тесты на Node 24 и собирает Docker-образ
-с проверкой `/healthz`.
+с проверкой `/healthz`. Подробно — [CI.md](CI.md).
 
 Тест поднимает настоящий сервер на отдельном порту с временной БД и проверяет
 контракт API: подпись, просрочку, доступ к чужой игре, минимум участников,
@@ -54,6 +54,12 @@ const [status, body] = await api('/groups', 1, 'POST', {name:'Друзья'});
 bash -n deploy/install.sh                    # синтаксис
 shellcheck -x -s bash -S warning deploy/*.sh deploy/lib.sh scripts/*.sh
 systemd-analyze verify deploy/systemd/*.service deploy/systemd/*.timer
+```
+
+Все статические проверки обвязки одной командой (ничего не меняет на хосте):
+
+```bash
+./scripts/check-deploy.sh
 ```
 
 Проверить рендеринг nginx-шаблонов, ничего не устанавливая:
@@ -87,16 +93,20 @@ sudo ./deploy/install.sh --domain santa.example.com \
 | `public/app.js` | экраны, вызовы API, `Telegram.WebApp` |
 | `public/i18n.js` | словари интерфейса (ru/en) и выбор языка |
 | `public/style.css` | оформление |
+| `public/snow.js` | снегопад с учётом `prefers-reduced-motion` |
 | `tests/backend.test.mjs` | интеграционные тесты API (живой процесс) |
 | `tests/commands.test.mjs` | тесты команд бота |
 | `tests/domain.test.mjs` | правила игры, миграции, напоминания |
 | `tests/minigames.test.mjs` | движок мини-игр |
 | `tests/i18n.test.mjs` | синхронность словарей и серверный `/language` |
+| `tests/frontend.test.mjs` | разметка, снегопад и запуск без Telegram |
 | `deploy/lib.sh` | общие функции установщика и скриптов |
 | `deploy/install.sh` | установка «под ключ» |
 | `deploy/uninstall.sh` | удаление |
 | `deploy/nginx/`, `deploy/systemd/` | шаблоны конфигурации |
+| `.github/workflows/ci.yml` | CI: тесты и Docker smoke-тест |
 | `scripts/` | автообновление, бэкап, снимок БД |
+| `scripts/check-deploy.sh` | статические проверки deploy-обвязки |
 
 ## Соглашения
 
@@ -141,6 +151,10 @@ const ADDED_COLUMNS = [
 - Номер версии, правила SemVer, теги и порядок релиза —
   [VERSIONING.md](VERSIONING.md). Версия поднимается в том же pull request,
   история изменений — в [CHANGELOG.md](../CHANGELOG.md).
+- Как предложить изменение и что проверить перед PR —
+  [CONTRIBUTING.md](../CONTRIBUTING.md).
+- Обновление установок между версиями и откат — [UPGRADING.md](UPGRADING.md).
+- Практический сценарий выпуска и теги — [RELEASES.md](RELEASES.md).
 
 ## Отладка Telegram Mini App
 

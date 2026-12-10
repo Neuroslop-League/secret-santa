@@ -198,9 +198,17 @@ test('leave and kick keep ownership and exclusions consistent', async () => {
 
   domain.kick(game.id, 2, 3, {});
   assert.equal(handle.q('SELECT count(*) c FROM members WHERE group_id=?', game.id).c, 1);
+  handle.run('INSERT INTO minigame_rounds(group_id,game,status,state,created_by,created_at) VALUES(?,?,?,?,?,?)',
+    game.id, 'test', 'open', '{}', 2, 0);
+  const roundId = handle.q('SELECT last_insert_rowid() AS id').id;
+  handle.run('INSERT INTO minigame_players(round_id,user_id,score,data,joined_at) VALUES(?,?,?,?,?)',
+    roundId, 2, 0, '{}', 0);
   const last = domain.leave(game.id, 2);
   assert.equal(last.deleted, true);
   assert.equal(handle.q('SELECT count(*) c FROM groups WHERE id=?', game.id).c, 0);
+  assert.equal(handle.q('SELECT count(*) c FROM minigame_rounds WHERE group_id=?', game.id).c, 0,
+    'rounds are removed with the game');
+  assert.equal(handle.q('SELECT count(*) c FROM minigame_players WHERE round_id=?', roundId).c, 0);
 });
 
 test('notifications follow each recipient language, not the actor language', async () => {
