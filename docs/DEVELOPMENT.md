@@ -126,6 +126,9 @@ const ADDED_COLUMNS = [
 - Изменения — через pull request; перед мержем тесты должны быть зелёными.
 - Тег/коммит в `main` автоматически разъезжается по установкам в течение
   ~15 минут.
+- Номер версии, правила SemVer, теги и порядок релиза —
+  [VERSIONING.md](VERSIONING.md). Версия поднимается в том же pull request,
+  история изменений — в [CHANGELOG.md](../CHANGELOG.md).
 
 ## Отладка Telegram Mini App
 

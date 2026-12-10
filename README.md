@@ -77,6 +77,8 @@ sudo ./deploy/install.sh \
 | [docs/SECURITY.md](docs/SECURITY.md) | Модель угроз, секреты, что делать при утечке |
 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Частые проблемы и их решения |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Локальный запуск, тесты, стиль кода |
+| [docs/VERSIONING.md](docs/VERSIONING.md) | Правила версионирования: SemVer, теги, релизы, совместимость |
+| [CHANGELOG.md](CHANGELOG.md) | История изменений |
 
 ## Управление после установки
 
