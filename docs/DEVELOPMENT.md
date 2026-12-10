@@ -27,7 +27,7 @@ node server/index.mjs
 ## Тесты
 
 ```bash
-node --test tests/backend.test.mjs
+node --test tests/*.test.mjs
 ```
 
 Тест поднимает настоящий сервер на отдельном порту с временной БД и проверяет
@@ -72,10 +72,13 @@ sudo ./deploy/install.sh --domain santa.example.com \
 
 | Файл | Ответственность |
 |------|-----------------|
-| `server/index.mjs` | HTTP-сервер, авторизация, API, SQLite, бот |
+| `server/index.mjs` | HTTP-сервер, авторизация, API, бот |
+| `server/commands.mjs` | slash-команды бота |
+| `server/db.mjs` | схема и подключение к SQLite |
 | `public/app.js` | экраны, вызовы API, `Telegram.WebApp` |
 | `public/style.css` | оформление |
-| `tests/backend.test.mjs` | интеграционные тесты |
+| `tests/backend.test.mjs` | интеграционные тесты API |
+| `tests/commands.test.mjs` | тесты команд бота |
 | `deploy/lib.sh` | общие функции установщика и скриптов |
 | `deploy/install.sh` | установка «под ключ» |
 | `deploy/uninstall.sh` | удаление |
@@ -125,7 +128,7 @@ catch (e) { if (!String(e.message).includes('duplicate column')) throw e; }
 
 ## Что проверить перед релизом
 
-- [ ] `node --test tests/backend.test.mjs` зелёный
+- [ ] `node --test tests/*.test.mjs` зелёный
 - [ ] `shellcheck` чистый, `systemd-analyze verify` без ошибок
 - [ ] Установщик проходит `--dry-run` для всех TLS-режимов
 - [ ] Рендеринг nginx не оставляет `@PLACEHOLDERS@`

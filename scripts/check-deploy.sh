@@ -70,7 +70,7 @@ else
 fi
 
 step 'JS syntax'
-for file in server/index.mjs scripts/db-snapshot.mjs; do
+for file in server/*.mjs scripts/db-snapshot.mjs; do
   if node --check "$file" 2>/dev/null; then ok "$file"; else bad "$file"; fi
 done
 

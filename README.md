@@ -2,6 +2,8 @@
 
 Telegram-бот и мини-приложение для создания игр «Тайный Санта»: приглашения,
 пожелания к подаркам и жеребьёвка, где каждый видит только своего получателя.
+Играть можно и в мини-приложении, и прямо в чате через команды бота —
+данные и правила общие.
 
 Минимум участников — двое. Жеребьёвка проводится один раз, после неё новые
 участники присоединиться не могут. Результат остаётся доступен участнику в
@@ -21,8 +23,11 @@ Telegram ── t.me/<бот>?startapp=… ──▶ мини-приложени
 | Путь | Назначение |
 |------|------------|
 | `server/index.mjs` | HTTP-сервер, Telegram Web App авторизация, API, бот (long polling) |
+| `server/commands.mjs` | Slash-команды бота — тот же сценарий игры, что в приложении |
+| `server/db.mjs` | Схема и подключение к SQLite |
 | `public/` | Мини-приложение (HTML/CSS/JS, без сборки) |
 | `tests/backend.test.mjs` | Интеграционные тесты API на `node:test` |
+| `tests/commands.test.mjs` | Тесты команд бота на `node:test` |
 | `deploy/install.sh` | Установщик: пользователь, каталоги, systemd, nginx, TLS, таймеры |
 | `deploy/nginx/` | Шаблоны nginx: HTTP-only, HTTPS, ACME companion |
 | `deploy/systemd/` | Юниты службы, автообновления и резервного копирования |
@@ -63,6 +68,7 @@ sudo ./deploy/install.sh \
 | [docs/BACKUP.md](docs/BACKUP.md) | Резервное копирование и восстановление базы |
 | [docs/OPERATIONS.md](docs/OPERATIONS.md) | Эксплуатация: смена токена, домена, диагностика |
 | [docs/CONFIGURATION.md](docs/CONFIGURATION.md) | Все переменные окружения и флаги установщика |
+| [docs/BOT-COMMANDS.md](docs/BOT-COMMANDS.md) | Команды бота: весь сценарий в чате |
 | [docs/API.md](docs/API.md) | HTTP API мини-приложения |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Как устроено приложение и БД |
 | [docs/SECURITY.md](docs/SECURITY.md) | Модель угроз, секреты, что делать при утечке |
@@ -94,9 +100,21 @@ docker compose logs -f
 [Docker](docs/DEPLOY.md#docker) описывает особенности: один экземпляр бота,
 обновление, бэкап тома.
 
+## Команды бота
+
+```
+/new — создать игру          /invite — ссылка-приглашение
+/games — мои игры            /draw — провести жеребьёвку
+/join <ссылка> — войти       /who — кому я дарю
+/game, /open — текущая игра  /wish, /name — пожелание и имя
+/help — вся справка
+```
+
+Полное описание со сценариями: [docs/BOT-COMMANDS.md](docs/BOT-COMMANDS.md).
+
 ## Локальная разработка
 
-Нужен Node.js 24. Тесты: `node --test tests/backend.test.mjs`. См.
+Нужен Node.js 24. Тесты: `node --test tests/*.test.mjs`. См.
 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
 ## Лицензия
