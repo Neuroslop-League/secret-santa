@@ -81,11 +81,17 @@ sudo ./deploy/install.sh --domain santa.example.com \
 | `server/commands.mjs` | slash-команды бота |
 | `server/reminders.mjs` | таймер напоминаний |
 | `server/db.mjs` | схема, миграции, подключение к SQLite |
+| `server/i18n.mjs` | выбор языка, `translate`/`translator`, проверка каталогов |
+| `server/locales/ru.mjs`, `en.mjs` | все пользовательские тексты сервера |
+| `server/minigames.mjs` | движок мини-игр (регистрация, раунды, действия) |
 | `public/app.js` | экраны, вызовы API, `Telegram.WebApp` |
+| `public/i18n.js` | словари интерфейса (ru/en) и выбор языка |
 | `public/style.css` | оформление |
 | `tests/backend.test.mjs` | интеграционные тесты API (живой процесс) |
 | `tests/commands.test.mjs` | тесты команд бота |
 | `tests/domain.test.mjs` | правила игры, миграции, напоминания |
+| `tests/minigames.test.mjs` | движок мини-игр |
+| `tests/i18n.test.mjs` | синхронность словарей и серверный `/language` |
 | `deploy/lib.sh` | общие функции установщика и скриптов |
 | `deploy/install.sh` | установка «под ключ» |
 | `deploy/uninstall.sh` | удаление |
@@ -96,11 +102,17 @@ sudo ./deploy/install.sh --domain santa.example.com \
 
 - **Никаких новых зависимостей без необходимости.** Сервер использует только
   стандартную библиотеку Node.
-- Ошибки API — через `error(status, message)`; текст на русском, по делу.
+- Ошибки — через `error(status, code)` / `domainError(status, key)`; текст берётся
+  из каталога в `server/locales/`, поэтому новых русских строк в коде быть не
+  должно. Новая строка = новый ключ в **обоих** каталогах и в `public/i18n.js`,
+  если она нужна интерфейсу.
 - Любой ввод валидируется по длине и типу (`string()`).
 - SQL — только через подготовленные выражения с параметрами.
 - Пользовательские данные в HTML — через `esc()`.
-- Приватность: `recipient_id` никогда не попадает в чужие ответы.
+- Приватность: `recipient_id` никогда не попадает в чужие ответы; данные
+  мини-игр (`state`, `data`) видит только участник группы.
+- Новая мини-игра — объект с `id`, `title` (ru/en), `actions`, `view`; регистрируйте
+  его в `server/index.mjs` через `minigames.register(game)`.
 - Комментарии в коде — по-английски, интерфейс и документация — по-русски.
 
 ## Изменение схемы БД

@@ -90,12 +90,54 @@
   `TELEGRAM_ADMIN_CHAT_ID` с антифлудом (не чаще раза в минуту на тему).
   Токен и initData в сообщениях не фигурируют.
 
+### `server/i18n.mjs` и `server/locales/`
+
+Единственный источник пользовательских текстов сервера. Код обращается только к
+ключам (`errors.ownerOnly`, `bot.welcome`), а каталог `server/locales/<язык>.mjs`
+даёт текст. Сейчас есть `ru` и `en`; тест `tests/i18n.test.mjs` падает, если
+наборы ключей или подстановки `{name}` в них разойдутся.
+
+```js
+translate('en', 'errors.nameTooLong', { max: 80 }) // "Name: no more than 80 characters"
+translator(locale)('bot.cancelled')                // функция для одного языка
+```
+
+Ошибки домена не хранят готовый текст, а несут `{ status, code, params }`.
+Адаптер (бот или HTTP) решает, на каком языке их показать. Поэтому один и тот
+же сбой выглядит по-русски одному участнику и по-английски другому.
+
+### `server/minigames.mjs`
+
+Движок мини-игр — основа без самих игр. Раунд принадлежит одной игре «Тайный
+Санта»: `minigame_rounds.group_id` + проверка членства при каждом чтении, так
+что данные раундов не пересекаются между группами.
+
+Жизненный цикл: `open → running → finished` (переходы только вперёд, `started_at`
+и `finished_at` выставляются один раз). Контракт игры:
+
+```js
+{ id, title: {ru, en}, minPlayers, maxPlayers,
+  create(ctx), actions: { name: handler }, view(ctx), publicView?(ctx), finish?(ctx) }
+```
+
+`ctx` содержит `round`, `state` (разобранный JSON), `players`, `input`,
+`isOwner`, `isPlayer`, `t()` для своих сообщений. Движок не интерпретирует
+состояние: он хранит его как непрозрачный JSON и не даёт игре писать в чужие
+колонки. Обработчики обязаны быть синхронными — транзакции и БД в автокоммите.
+
 ### `server/db.mjs`
 
 Схема (`SCHEMA`) и обёртки `q/all/run` над `node:sqlite`. Используется и
 сервером, и тестами, чтобы схема всегда совпадала.
 
 ### Мини-приложение (`public/`)
+
+Язык интерфейса выбирается в `public/i18n.js` (два словаря с одинаковым набором
+ключей) и переключателем в шапке. Выбор запоминается в `localStorage` и
+отправляется на сервер (`PATCH /api/me/language`), поэтому бот тоже переходит на
+этот язык. Все запросы к API идут с `?lang=`, чтобы текст ошибок совпадал с
+интерфейсом. Дополнительно доступен `?lang=en` в ссылке.
+
 
 Без фреймворков и сборки: `index.html` подключает `telegram-web-app.js`,
 `style.css` и `app.js`. Рендер экранов — строковые шаблоны с экранированием
@@ -114,7 +156,7 @@
 
 SQLite через встроенный `node:sqlite` (`DatabaseSync`) — без npm-зависимостей.
 Режим WAL, `foreign_keys=ON`. Индексы: `members(user_id)`, `groups(owner_id)`,
-`exclusions(group_id)`.
+`exclusions(group_id)`, `minigame_rounds(group_id)`, `minigame_players(user_id)`.
 
 Таблица `exclusions` хранит взаимную пару один раз (`user_id < excluded_user_id`),
 таблица `reminders` — факты отправки напоминаний по ключу
@@ -124,7 +166,8 @@ SQLite через встроенный `node:sqlite` (`DatabaseSync`) — без
 CREATE TABLE users(
   id INTEGER PRIMARY KEY,          -- Telegram user id
   username TEXT,
-  first_name TEXT NOT NULL
+  first_name TEXT NOT NULL,
+  language TEXT                    -- ru | en; NULL = не выбран
 );
 CREATE TABLE groups(
   id INTEGER PRIMARY KEY,
@@ -143,6 +186,10 @@ CREATE TABLE members(
 );
 ```
 
+Таблица `minigame_rounds` хранит раунд мини-игры (`group_id`, `game`, `status`,
+`state` — непрозрачный JSON), `minigame_players` — участников раунда с их очками
+и приватными данными (`data`). Движок читает их только через `server/minigames.mjs`.
+
 `invite_token` — 24 случайных байта в base64url. `recipient_id` заполняется
 только при жеребьёвке.
 
@@ -150,7 +197,7 @@ CREATE TABLE members(
 
 Схема применяется при каждом старте: `CREATE TABLE IF NOT EXISTS` и
 `CREATE INDEX IF NOT EXISTS`, затем `migrate()` добавляет недостающие колонки
-(`groups.budget`, `groups.deadline_at`, `groups.drawn_at`) через
+(`users.language`, `groups.budget`, `groups.deadline_at`, `groups.drawn_at`) через
 `ALTER TABLE ... ADD COLUMN`. Это идемпотентно и не теряет данные: старая база
 открывается и продолжает работать без ручных шагов. Тест
 `«an existing database is migrated in place without losing data»` собирает базу

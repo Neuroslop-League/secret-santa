@@ -253,3 +253,76 @@ test('mutating API requests are rate limited with Retry-After', async () => {
   assert.equal(limited.response.headers.get('retry-after'), '60');
   assert.match(limited.body.error, /Слишком много запросов/);
 });
+
+test('the API answers in the caller language and remembers the choice', async () => {
+  // A detected English profile is stored on first contact.
+  const english = auth(60);
+  const [status, me] = await api('/me', 60, 'GET', undefined, english);
+  assert.equal(status, 200);
+  assert.deepEqual(me.languages, ['ru', 'en']);
+  assert.equal(me.language, 'ru', 'a profile without language data defaults to Russian');
+
+  let [patched] = await api('/me/language', 60, 'PATCH', { language: 'en' });
+  assert.equal(patched, 200);
+  // Errors and successful payloads follow the stored language.
+  const [, missing] = await api('/groups/999', 60);
+  assert.equal(missing.error, 'Game not found');
+  assert.equal(missing.code, 'errors.groupNotFound');
+  await api('/me/language', 60, 'PATCH', { language: 'ru' });
+  const [, back] = await api('/groups/999', 60);
+  assert.equal(back.error, 'Группа не найдена');
+
+  // ?lang= overrides the profile for one request only.
+  const r = await fetch(`${base}/api/groups/999?lang=en`, { headers: { 'X-Telegram-Init-Data': auth(60) } });
+  assert.equal((await r.json()).error, 'Game not found');
+  const r2 = await fetch(`${base}/api/groups/999`, { headers: { 'X-Telegram-Init-Data': auth(60) } });
+  assert.equal((await r2.json()).error, 'Группа не найдена');
+
+  // An unsupported language and an unauthenticated call are rejected in kind.
+  const [badStatus, bad] = await api('/me/language', 60, 'PATCH', { language: 'de' });
+  assert.equal(badStatus, 400);
+  const [anon] = await api('/me', 60, 'GET', undefined, 'garbage');
+  assert.equal(anon, 401);
+
+  // For a user with no stored language, Accept-Language decides.
+  const r3 = await fetch(`${base}/api/groups/999`, {
+    headers: { 'X-Telegram-Init-Data': auth(61), 'Accept-Language': 'de-DE,en;q=0.8' },
+  });
+  assert.equal((await r3.json()).error, 'Game not found');
+  // Without a usable header the default language is used.
+  const r4 = await fetch(`${base}/api/groups/999`, {
+    headers: { 'X-Telegram-Init-Data': auth(62), 'Accept-Language': 'de-DE' },
+  });
+  assert.equal((await r4.json()).error, 'Группа не найдена');
+});
+
+test('mini-games are exposed per game and stay empty while none is installed', async () => {
+  const [, created] = await api('/groups', 70, 'POST', { name: 'Party' });
+  const id = created.id;
+
+  const [listStatus, list] = await api('/minigames', 70);
+  assert.equal(listStatus, 200);
+  assert.deepEqual(list, { games: [] });
+
+  const [sectionsStatus, sections] = await api(`/groups/${id}/minigames`, 70);
+  assert.equal(sectionsStatus, 200);
+  assert.deepEqual(sections, { games: [], rounds: [] });
+
+  // Creating a round explains that the engine has no games yet.
+  // The user's stored language wins over the header, so ask as an English user.
+  await api('/me/language', 70, 'PATCH', { language: 'en' });
+  const [createStatus, create] = await api(`/groups/${id}/minigames`, 70, 'POST', { game: 'guess-number' });
+  assert.equal(createStatus, 409);
+  assert.equal(create.code, 'minigames.createDisabled');
+  assert.match(create.error, /no mini-game is installed/);
+
+  // Rounds are scoped to the game: a stranger cannot even list them.
+  const [outsiderStatus] = await api(`/groups/${id}/minigames`, 71);
+  assert.equal(outsiderStatus, 404);
+  // Unknown round ids are a 404, not a crash.
+  const [unknownStatus, unknown] = await api(`/groups/${id}/minigames/999`, 70);
+  assert.equal(unknownStatus, 404);
+  assert.equal(unknown.code, 'minigames.notFound');
+  const [wrongStep] = await api(`/groups/${id}/minigames/999/fly`, 70, 'POST', {});
+  assert.equal(wrongStep, 404);
+});

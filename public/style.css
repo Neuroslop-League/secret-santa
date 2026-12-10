@@ -17,3 +17,10 @@
 .pair button{border:0;background:transparent;color:#a15c3d;font:inherit;font-weight:700;cursor:pointer;padding:0 0 0 5px}
 .stack{display:grid;gap:9px;margin-top:14px}
 @media(max-width:360px){.details{grid-template-columns:1fr}.member .actions-inline{flex-direction:column}}
+
+/* Language switch: a two-state segmented control in the header. */
+.lang-switch{display:flex;gap:2px;margin-left:auto;padding:3px;border-radius:99px;background:#e9ece2;border:1px solid #dfe4d8}
+.lang-switch button{border:0;background:transparent;font:inherit;font-size:10px;font-weight:700;letter-spacing:.06em;color:#7a8b80;padding:5px 8px;border-radius:99px;cursor:pointer;min-width:30px}
+.lang-switch button[aria-pressed="true"]{background:#245247;color:#fff}
+.lang-switch button:focus-visible{outline:2px solid #dcab78;outline-offset:1px}
+.brand{gap:9px}
