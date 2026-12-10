@@ -13,7 +13,7 @@ jobs:
     name: Tests (Node 24)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -26,7 +26,7 @@ jobs:
     name: Docker build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Build image
         run: docker build -t secret-santa:ci .
       - name: Smoke test the image
@@ -34,8 +34,8 @@ jobs:
           set -x
           docker run -d --name santa-smoke -p 3000:3000 \
             -e BOT_TOKEN=1:TEST -e BOT_USERNAME=test_bot \
-            -e APP_URL=http://127.0.0.1:3000 -e BOT_POLLING=false \
-            -e DATABASE_PATH=/data/santa.sqlite -e NODE_ENV=production \
+            -e APP_URL=https://santa.example.com -e BOT_POLLING=false \
+            -e DATABASE_PATH=/data/santa.sqlite \
             secret-santa:ci
           ok=0
           for i in $(seq 1 30); do
