@@ -1,0 +1,469 @@
+#!/usr/bin/env bash
+#
+# Secret Santa installer for a Debian/Ubuntu server with nginx.
+#
+# Run as root from the repository checkout:
+#   sudo ./deploy/install.sh --domain santa.example.com \
+#        --bot-token '123:ABC...' --bot-username santa_bot --email you@example.com
+#
+# The installer is idempotent: re-running keeps the database, the secrets in
+# /etc/secret-santa and an existing TLS certificate. See docs/DEPLOY.md for the
+# walkthrough and `./deploy/install.sh --help` for every option.
+
+set -Eeuo pipefail
+umask 022
+
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=deploy/lib.sh
+. "$SCRIPT_DIR/lib.sh"
+
+BIN_DIR=/usr/local/bin
+STATE_DIR=/etc/secret-santa
+STATE_FILE=$STATE_DIR/install.conf
+ENV_FILE=$STATE_DIR/secret-santa.env
+
+# --- Defaults (overridable via CLI flags) ------------------------------------
+APP_DIR=/opt/secret-santa/app
+DATA_DIR=/opt/secret-santa/data
+BACKUP_DIR=/var/backups/secret-santa
+SERVICE_USER=secret-santa
+SERVICE_NAME=secret-santa
+APP_PORT=3000
+DOMAIN=''
+BOT_TOKEN=''
+BOT_USERNAME=''
+APP_URL=''
+ACME_EMAIL=''
+EXPECTED_IP=''
+TLS_MODE=auto
+WEBROOT=/var/www/letsencrypt
+UPSTREAM=127.0.0.1:3000
+TEMPLATE_DIR=''
+CERT=''
+KEY=''
+SKIP_NGINX=0
+DRY_RUN=0
+
+usage() {
+  cat <<'USAGE'
+Secret Santa installer
+
+Usage:
+  sudo ./deploy/install.sh [options]
+
+Required (either --domain or --app-url):
+  --domain <host>         Public hostname, e.g. santa.example.com
+  --app-url <url>         Full public URL, e.g. https://santa.example.com
+  --bot-token <token>     Token from @BotFather
+  --bot-username <name>   Bot username without the leading @
+
+TLS options:
+  --email <address>       Contact e-mail for Let's Encrypt
+  --tls <mode>            auto (default) | letsencrypt | acme-webroot | manual | none
+                            auto          reuse an existing certificate, then
+                                          Let's Encrypt (standalone)
+                            letsencrypt   force standalone Let's Encrypt issuance
+                            acme-webroot  obtain certificates with an already
+                                          running nginx via the ACME webroot
+                            manual        use the --cert/--key you provide
+                            none          plain HTTP only (no TLS)
+  --cert <path>           Certificate for --tls manual
+  --key <path>            Private key for --tls manual
+  --expected-ip <ipv4>    Public IP of this server. When given, Let's Encrypt is
+                          only attempted if DNS points here, which avoids
+                          burning rate limits on a wrong A record.
+
+Layout options:
+  --app-dir <path>        Code directory       (default /opt/secret-santa/app)
+  --data-dir <path>       SQLite directory     (default /opt/secret-santa/data)
+  --backup-dir <path>     Backup directory     (default /var/backups/secret-santa)
+  --port <n>              Local listen port    (default 3000)
+  --service-user <name>   System user          (default secret-santa)
+
+Behaviour:
+  --no-nginx              Install and start the service, skip nginx entirely
+  --dry-run               Print the steps without changing the system
+  -h, --help              This help
+USAGE
+}
+
+# --- Argument parsing ---------------------------------------------------------
+while [ $# -gt 0 ]; do
+  case $1 in
+    --domain)       DOMAIN=${2:?--domain needs a value}; shift 2 ;;
+    --app-url)      APP_URL=${2:?--app-url needs a value}; shift 2 ;;
+    --bot-token)    BOT_TOKEN=${2:?--bot-token needs a value}; shift 2 ;;
+    --bot-username) BOT_USERNAME=${2:?--bot-username needs a value}; shift 2 ;;
+    --email)        ACME_EMAIL=${2:?--email needs a value}; shift 2 ;;
+    --tls)          TLS_MODE=${2:?--tls needs a value}; shift 2 ;;
+    --cert)         CERT=${2:?--cert needs a value}; shift 2 ;;
+    --key)          KEY=${2:?--key needs a value}; shift 2 ;;
+    --expected-ip)  EXPECTED_IP=${2:?--expected-ip needs a value}; shift 2 ;;
+    --app-dir)      APP_DIR=${2:?--app-dir needs a value}; shift 2 ;;
+    --data-dir)     DATA_DIR=${2:?--data-dir needs a value}; shift 2 ;;
+    --backup-dir)   BACKUP_DIR=${2:?--backup-dir needs a value}; shift 2 ;;
+    --port)         APP_PORT=${2:?--port needs a value}; shift 2 ;;
+    --service-user) SERVICE_USER=${2:?--service-user needs a value}; shift 2 ;;
+    --no-nginx)     SKIP_NGINX=1; shift ;;
+    --dry-run)      DRY_RUN=1; shift ;;
+    -h|--help)      usage; exit 0 ;;
+    *) die "Unknown option: $1 (try --help)" ;;
+  esac
+done
+
+run() { if [ "$DRY_RUN" = 1 ]; then log "[dry-run] $*"; else "$@"; fi; }
+
+# --- Validation ---------------------------------------------------------------
+log ''
+log '  Тайный Санта · установка'
+log '  ======================='
+log ''
+
+[ "$(id -u)" -eq 0 ] || die 'Run as root: sudo ./deploy/install.sh --help'
+[ -f "$SCRIPT_DIR/../server/index.mjs" ] || die "Run deploy/install.sh from the repository checkout."
+
+# Allow running the installer from a copy inside the deployed tree as well.
+if ! git -C "$SCRIPT_DIR/.." rev-parse --verify HEAD >/dev/null 2>&1; then
+  die "The installer must run from a Git checkout so automatic updates can be set up."
+fi
+
+if [ -z "$BOT_TOKEN" ] && [ -f "$STATE_DIR/bot-token" ]; then
+  BOT_TOKEN=$(tr -d '[:space:]' < "$STATE_DIR/bot-token")
+  log 'BOT_TOKEN взят из /etc/secret-santa/bot-token'
+fi
+BOT_TOKEN=$(printf '%s' "$BOT_TOKEN" | tr -d '[:space:]')
+
+# Derive DOMAIN and APP_URL from each other so that only one is required.
+if [ -z "$DOMAIN" ] && [ -n "$APP_URL" ]; then
+  DOMAIN=${APP_URL#*://}
+  DOMAIN=${DOMAIN%%/*}
+  DOMAIN=${DOMAIN%%:*}
+fi
+if [ -z "$APP_URL" ] && [ -n "$DOMAIN" ]; then
+  case $TLS_MODE in
+    none) APP_URL="http://$DOMAIN" ;;
+    *)    APP_URL="https://$DOMAIN" ;;
+  esac
+fi
+APP_URL=${APP_URL%/}
+
+[ -n "$BOT_TOKEN" ] || die 'Missing --bot-token (or /etc/secret-santa/bot-token). See --help.'
+[ -n "$BOT_USERNAME" ] || die 'Missing --bot-username. See --help.'
+[ -n "$DOMAIN" ] || die 'Could not determine the public hostname; pass --domain explicitly.'
+BOT_USERNAME=${BOT_USERNAME#@}
+
+case $BOT_USERNAME in *[!A-Za-z0-9_]*) die "BOT_USERNAME may only contain letters, digits and _: $BOT_USERNAME" ;; esac
+case $DOMAIN in *[!A-Za-z0-9.-]*) die "Domain contains invalid characters: $DOMAIN" ;; esac
+case $APP_PORT in ''|*[!0-9]*) die "--port must be a number, got '$APP_PORT'" ;; esac
+[ "$APP_PORT" -ge 1 ] && [ "$APP_PORT" -le 65535 ] || die "Invalid --port: $APP_PORT"
+case $TLS_MODE in auto|letsencrypt|acme-webroot|manual|none) ;; *) die "--tls must be auto, letsencrypt, acme-webroot, manual or none" ;; esac
+if [ "$TLS_MODE" = manual ] && { [ -z "$CERT" ] || [ -z "$KEY" ]; }; then
+  die '--tls manual needs --cert and --key.'
+fi
+if [ -n "$ACME_EMAIL" ] && ! email_valid "$ACME_EMAIL"; then
+  die "--email is not a valid address: $ACME_EMAIL"
+fi
+UPSTREAM=127.0.0.1:$APP_PORT
+# The public URL and the TLS mode must agree, otherwise the Mini App URL that is
+# registered in BotFather would not match what nginx serves.
+case "$TLS_MODE:$APP_URL" in
+  none:https://*) die "APP_URL=$APP_URL but --tls none serves plain HTTP." ;;
+  letsencrypt:http://*|acme-webroot:http://*|manual:http://*)
+    die "APP_URL=$APP_URL but --tls $TLS_MODE requires HTTPS." ;;
+esac
+case "$TLS_MODE:$APP_URL" in
+  auto:http://*) TLS_MODE=none; log 'APP_URL использует HTTP — TLS отключён.' ;;
+esac
+
+log "  Домен:           $DOMAIN"
+log "  Публичный URL:   $APP_URL"
+log "  Код:             $APP_DIR"
+log "  База данных:     $DATA_DIR/santa.sqlite"
+log "  Бэкапы:          $BACKUP_DIR"
+log "  Локальный порт:  $UPSTREAM"
+log "  nginx:           $([ "$SKIP_NGINX" = 1 ] && echo 'пропущен' || echo 'настраивается')"
+log "  TLS:             $TLS_MODE"
+log "  Режим:           $([ "$DRY_RUN" = 1 ] && echo 'DRY-RUN (ничего не меняется)' || echo 'установка')"
+log ''
+
+# --- 1. Packages --------------------------------------------------------------
+say_step 'Пакеты'
+PKGS=(curl ca-certificates git rsync openssl)
+[ "$SKIP_NGINX" = 1 ] || PKGS+=(nginx)
+if command -v apt-get >/dev/null; then
+  run apt-get update -qq
+  run env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${PKGS[@]}"
+elif command -v dnf >/dev/null; then
+  run dnf install -y -q "${PKGS[@]}"
+elif command -v apk >/dev/null; then
+  run apk add --no-cache "${PKGS[@]}"
+else
+  die 'Unsupported distribution: install curl git rsync openssl and nginx manually.'
+fi
+
+# --- 2. Node.js 24+ -----------------------------------------------------------
+say_step 'Node.js'
+node_ok() {
+  command -v node >/dev/null 2>&1 &&
+    [ "$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)" -ge 24 ]
+}
+install_node() {
+  local arch series base tmp
+  command -v xz >/dev/null || apt-get install -y -qq xz-utils
+  case $(uname -m) in
+    x86_64) arch=x64 ;;
+    aarch64|arm64) arch=arm64 ;;
+    *) die "Unsupported CPU: $(uname -m). Install Node.js 24+ manually and re-run." ;;
+  esac
+  base=https://nodejs.org/dist/latest-v24.x
+  # Pick the newest node-v24.x.y-linux-<arch>.tar.xz listed in the directory.
+  series=$(curl -fsSL "$base/" | grep -oE "node-v24\.[0-9]+\.[0-9]+-linux-${arch}\.tar\.xz" | head -1) || true
+  [ -n "$series" ] || die 'Could not find a Node.js 24 release. Install Node.js 24+ manually and re-run.'
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' RETURN
+  curl -fsSL -o "$tmp/node.tar.xz" "$base/$series"
+  curl -fsSL -o "$tmp/SHASUMS256.txt" "$base/SHASUMS256.txt"
+  ( cd "$tmp" && grep " $series\$" SHASUMS256.txt | sha256sum -c - ) \
+    || die 'Node.js download failed its checksum verification; aborting.'
+  tar -xJf "$tmp/node.tar.xz" -C "$tmp"
+  rm -rf /usr/local/lib/nodejs
+  install -d -m 0755 /usr/local/lib/nodejs
+  mv "$tmp/node-v24."* /usr/local/lib/nodejs/
+  ln -sfn /usr/local/lib/nodejs/node-v24.*/bin/node /usr/local/bin/node
+  ln -sfn /usr/local/lib/nodejs/node-v24.*/bin/npm /usr/local/bin/npm
+}
+if node_ok; then
+  log "Найден $(node --version)"
+else
+  if [ "$DRY_RUN" = 1 ]; then
+    log '[dry-run] установил бы Node.js 24 LTS с nodejs.org'
+  else
+    log 'Устанавливаю Node.js 24 LTS с nodejs.org (с проверкой SHA-256)...'
+    install_node
+    node_ok || die 'Node.js 24+ is still not on PATH.'
+    hash -r
+    log "Установлен $(node --version)"
+  fi
+fi
+
+# --- 3. User, directories, code ----------------------------------------------
+say_step 'Пользователь и каталоги'
+if ! id "$SERVICE_USER" >/dev/null 2>&1; then
+  run useradd --system --home-dir /opt/secret-santa --shell /usr/sbin/nologin "$SERVICE_USER"
+fi
+run install -d -m 0755 -o root -g root /opt/secret-santa
+run install -d -m 0755 -o root -g root "$(dirname -- "$APP_DIR")"
+run install -d -m 0700 -o "$SERVICE_USER" -g "$SERVICE_USER" "$DATA_DIR"
+run install -d -m 0750 -o root -g root "$BACKUP_DIR"
+run install -d -m 0750 -o root -g root "$STATE_DIR"
+# Base directory for the app code; the release itself lives in APP_DIR.
+run install -d -m 0755 -o root -g root "$APP_DIR"
+
+SOURCE_COMMIT=$(git -C "$SCRIPT_DIR/.." rev-parse HEAD)
+ORIGIN_URL=$(git -C "$SCRIPT_DIR/.." remote get-url origin 2>/dev/null || echo 'https://github.com/Neuroslop-League/secret-santa.git')
+
+say_step "Код в $APP_DIR"
+if [ "$DRY_RUN" = 1 ]; then
+  log "[dry-run] rsync $SCRIPT_DIR/.. -> $APP_DIR/ (без .git, docs, tests)"
+else
+  # The service only needs server/, public/ and the release metadata
+  # (scripts/ and deploy/) that keeps auto-update and uninstall working.
+  rsync -a --delete \
+    --exclude '.git/' --exclude '.env' --exclude 'data/' --exclude 'node_modules/' \
+    --exclude 'tests/' --exclude 'docs/' --exclude '.github/' \
+    --exclude '*.sqlite' --exclude '*.sqlite-*' \
+    "$SCRIPT_DIR/.." "$APP_DIR/"
+  chown -R root:root "$APP_DIR"
+  chmod -R u=rwX,go=rX "$APP_DIR"
+
+  # Turn APP_DIR into the Git checkout that secret-santa-update() updates.
+  git -C "$APP_DIR" init --quiet
+  if git -C "$APP_DIR" remote get-url origin >/dev/null 2>&1; then
+    git -C "$APP_DIR" remote set-url origin "$ORIGIN_URL"
+  else
+    git -C "$APP_DIR" remote add origin "$ORIGIN_URL"
+  fi
+  # Best effort: bring the history in so the first self-update is a fast-forward.
+  git -C "$APP_DIR" fetch --quiet origin 2>/dev/null || log 'Внимание: не удалось получить историю из origin; первое автообновление сделает это.'
+  if git -C "$APP_DIR" cat-file -e "${SOURCE_COMMIT}^{commit}" 2>/dev/null; then
+    git -C "$APP_DIR" checkout --quiet --detach "$SOURCE_COMMIT"
+  else
+    # Fall back to a local snapshot commit so that "git diff" stays clean and
+    # the next update can check out the remote commit over it.
+    git -C "$APP_DIR" -c user.name='Secret Santa installer' \
+      -c user.email='installer@localhost' add -A
+    git -C "$APP_DIR" -c user.name='Secret Santa installer' \
+      -c user.email='installer@localhost' commit --quiet -m "Install snapshot $SOURCE_COMMIT"
+  fi
+  log "Установлен коммит: $(git -C "$APP_DIR" rev-parse --short HEAD)"
+fi
+
+# --- 4. Environment file ------------------------------------------------------
+say_step "Настройки $ENV_FILE"
+if [ "$DRY_RUN" = 1 ]; then
+  log "[dry-run] записал бы $ENV_FILE (0600)"
+else
+  previous_token=$(env_file_get BOT_TOKEN "$ENV_FILE" || true)
+  previous_chat=$(env_file_get TELEGRAM_ADMIN_CHAT_ID "$ENV_FILE" || true)
+  [ -n "$BOT_TOKEN" ] || BOT_TOKEN=$previous_token
+  {
+    printf '# Generated by deploy/install.sh — keep mode 0600.\n'
+    printf 'BOT_TOKEN=%s\n' "$BOT_TOKEN"
+    printf 'BOT_USERNAME=%s\n' "$BOT_USERNAME"
+    printf 'APP_URL=%s\n' "$APP_URL"
+    printf 'NODE_ENV=production\n'
+    printf 'PORT=%s\n' "$APP_PORT"
+    printf 'DATABASE_PATH=%s/santa.sqlite\n' "$DATA_DIR"
+    # Optional: chat id that receives update/backup notifications.
+    [ -z "$previous_chat" ] || printf 'TELEGRAM_ADMIN_CHAT_ID=%s\n' "$previous_chat"
+  } > "$ENV_FILE"
+  chmod 0600 "$ENV_FILE"
+  chown root:root "$ENV_FILE"
+  # Remembering the token lets a re-run omit --bot-token.
+  printf '%s\n' "$BOT_TOKEN" > "$STATE_DIR/bot-token"
+  chmod 0600 "$STATE_DIR/bot-token"
+  chown root:root "$STATE_DIR/bot-token"
+fi
+log "BOT_USERNAME=$BOT_USERNAME  APP_URL=$APP_URL  DATABASE_PATH=$DATA_DIR/santa.sqlite"
+
+# --- 5. systemd ---------------------------------------------------------------
+say_step 'systemd'
+run install -m 0644 -o root -g root "$APP_DIR/deploy/systemd/secret-santa.service" "/etc/systemd/system/$SERVICE_NAME.service"
+for extra in secret-santa-update.service secret-santa-update.timer \
+             secret-santa-backup.service secret-santa-backup.timer; do
+  run install -m 0644 -o root -g root "$APP_DIR/deploy/systemd/$extra" "/etc/systemd/system/$extra"
+done
+if [ "$DRY_RUN" = 0 ]; then
+  # Apply a non-default layout to the main unit.
+  sed -i \
+    -e "s#^User=.*#User=$SERVICE_USER#" \
+    -e "s#^Group=.*#Group=$SERVICE_USER#" \
+    -e "s#^WorkingDirectory=.*#WorkingDirectory=$APP_DIR#" \
+    -e "s#^EnvironmentFile=.*#EnvironmentFile=$ENV_FILE#" \
+    -e "s#^ReadWritePaths=.*#ReadWritePaths=$DATA_DIR#" \
+    "/etc/systemd/system/$SERVICE_NAME.service"
+fi
+run install -d -m 0755 /usr/local/lib/secret-santa
+run install -m 0644 -o root -g root "$APP_DIR/deploy/lib.sh" /usr/local/lib/secret-santa/lib.sh
+run install -m 0644 -o root -g root "$APP_DIR/scripts/db-snapshot.mjs" /usr/local/lib/secret-santa/db-snapshot.mjs
+run install -m 0755 -o root -g root "$APP_DIR/scripts/secret-santa-update.sh" "$BIN_DIR/secret-santa-update"
+run install -m 0755 -o root -g root "$APP_DIR/scripts/secret-santa-backup.sh" "$BIN_DIR/secret-santa-backup"
+run install -m 0755 -o root -g root "$APP_DIR/deploy/install.sh" "$BIN_DIR/secret-santa-install"
+run install -m 0755 -o root -g root "$APP_DIR/deploy/uninstall.sh" "$BIN_DIR/secret-santa-uninstall"
+if [ "$DRY_RUN" = 0 ]; then systemctl daemon-reload; fi
+
+# --- 6. Start the service -----------------------------------------------------
+say_step 'Запуск службы'
+run systemctl enable --now "$SERVICE_NAME.service"
+if [ "$DRY_RUN" = 0 ]; then
+  if ! wait_health "http://127.0.0.1:$APP_PORT/healthz" 40; then
+    die "Служба не отвечает на /healthz. Смотрите: journalctl -u $SERVICE_NAME -n 100 --no-pager"
+  fi
+  log 'Служба запущена и отвечает на /healthz.'
+fi
+
+# --- 7. TLS -------------------------------------------------------------------
+say_step 'TLS'
+CERT_PATH=''
+KEY_PATH=''
+case $TLS_MODE in
+  manual)
+    [ -r "$CERT" ] && [ -r "$KEY" ] || die "Cannot read --cert $CERT / --key $KEY"
+    CERT_PATH=$CERT
+    KEY_PATH=$KEY
+    ;;
+  none)
+    log 'TLS не используется: настраивается только HTTP.'
+    ;;
+  auto)
+    for candidate in "/etc/letsencrypt/live/$DOMAIN" /etc/ssl/secret-santa /etc/ssl/"$DOMAIN"; do
+      if [ -r "$candidate/fullchain.pem" ] && [ -r "$candidate/privkey.pem" ]; then
+        CERT_PATH=$candidate/fullchain.pem
+        KEY_PATH=$candidate/privkey.pem
+        log "Найден существующий сертификат: $candidate"
+        break
+      fi
+    done
+    ;;
+esac
+
+if [ "$TLS_MODE" != none ] && [ "$SKIP_NGINX" = 0 ] && [ -z "$CERT_PATH" ]; then
+  if [ "$DRY_RUN" = 1 ]; then
+    log "[dry-run] запросил бы сертификат Let's Encrypt для $DOMAIN"
+  elif ! resolvable_by_public_dns "$DOMAIN"; then
+    die "DNS: $DOMAIN не разрешается. Создайте A-запись, дождитесь распространения и запустите установку снова. См. docs/DEPLOY.md"
+  else
+    resolved=$(getent ahosts "$DOMAIN" | awk 'NR==1{print $1}')
+    if [ -n "$EXPECTED_IP" ] && ! dns_matches_ip "$DOMAIN" "$EXPECTED_IP"; then
+      die "$DOMAIN не указывает на $EXPECTED_IP. Исправьте DNS или уберите --expected-ip."
+    fi
+    if ip_is_private "$resolved"; then
+      die "$DOMAIN указывает на приватный адрес ($resolved); Let's Encrypt не сможет проверить домен. Используйте --tls manual или --tls none."
+    fi
+    if [ "$TLS_MODE" = acme-webroot ]; then
+      install -d -m 0755 "$WEBROOT"
+      ensure_nginx_http_for_acme
+      obtain_certificate webroot
+    else
+      # The standalone authenticator needs port 80, so nginx steps aside briefly.
+      nginx_was_running=0
+      if systemctl is-active --quiet nginx; then nginx_was_running=1; systemctl stop nginx; fi
+      obtain_certificate standalone
+      [ "$nginx_was_running" = 1 ] || true
+    fi
+    CERT_PATH=/etc/letsencrypt/live/$DOMAIN/fullchain.pem
+    KEY_PATH=/etc/letsencrypt/live/$DOMAIN/privkey.pem
+    [ -r "$CERT_PATH" ] || die "certbot завершился, но $CERT_PATH отсутствует. Смотрите /var/log/letsencrypt/letsencrypt.log"
+    log 'Сертификат получен.'
+  fi
+fi
+
+# --- 8. nginx -----------------------------------------------------------------
+if [ "$SKIP_NGINX" = 1 ]; then
+  log ''
+  log "nginx пропущен (--no-nginx): приложение слушает $UPSTREAM."
+else
+  say_step 'nginx'
+  if [ "$DRY_RUN" = 1 ]; then
+    log "[dry-run] сгенерировал бы конфигурацию nginx для $DOMAIN"
+  else
+    TEMPLATE_DIR=$APP_DIR/deploy/nginx
+    render_nginx_config "$DOMAIN" "$UPSTREAM" "$TLS_MODE" "$CERT_PATH" "$KEY_PATH"
+    nginx -t || die 'nginx -t отклоняет конфигурацию. Исправьте ошибку выше и запустите установку снова.'
+    systemctl enable --now nginx
+    reload_or_start_nginx
+    log "nginx настроен: $( [ "$TLS_MODE" = none ] && echo http || echo https )://$DOMAIN → $UPSTREAM"
+    if [ "$TLS_MODE" != none ] && command -v certbot >/dev/null; then
+      systemctl enable --now certbot.timer 2>/dev/null || true
+      log 'Автопродление сертификата: certbot.timer'
+    fi
+  fi
+fi
+
+# --- 9. Auto-update, backup, deploy key --------------------------------------
+say_step 'Автообновление и бэкапы'
+if [ "$DRY_RUN" = 1 ]; then
+  log '[dry-run] включил бы secret-santa-update.timer и secret-santa-backup.timer'
+else
+  write_state_file
+  setup_deploy_key
+  systemctl enable --now secret-santa-update.timer
+  systemctl enable --now secret-santa-backup.timer
+  # One immediate snapshot proves the backup path works end to end.
+  "$BIN_DIR/secret-santa-backup" >/dev/null && log 'Первый бэкап создан.'
+  log 'Таймеры: обновление каждые 15 минут, бэкап ежедневно в 03:30.'
+fi
+
+# --- 10. Checklist ------------------------------------------------------------
+log ''
+log 'Готово. Осталось настроить Telegram:'
+log '  1. @BotFather → /mybots → бот → Bot Settings → Configure Mini App → Enable Mini App'
+log "     URL мини-приложения: $APP_URL"
+log '  2. Откройте бота, отправьте /start, создайте игру и проверьте жеребьёвку.'
+log ''
+log "Проверка:  curl -fsS $( [ "$TLS_MODE" = none ] && echo http || echo https )://$DOMAIN/healthz"
+log 'Журнал:    journalctl -u secret-santa -f'
+log 'Обновить:  sudo secret-santa-update'
+log "Бэкапы:    $BACKUP_DIR"
+log "Настройки: $STATE_FILE"
+log ''

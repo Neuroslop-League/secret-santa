@@ -3,3 +3,8 @@
 data
 node_modules
 tests
+docs
+deploy
+.github
+*.sqlite
+*.sqlite-*

@@ -1,29 +1,123 @@
 # Тайный Санта
 
-Telegram-бот и мини-приложение для создания игр, приглашения участников и жеребьёвки подарков. Каждый видит только своего получателя. Минимум участников — двое; повторный запуск жеребьёвки не предусмотрен.
+Telegram-бот и мини-приложение для создания игр «Тайный Санта»: приглашения,
+пожелания к подаркам и жеребьёвка, где каждый видит только своего получателя.
+Играть можно и в мини-приложении, и прямо в чате через команды бота —
+данные и правила общие.
 
-## Развёртывание
+Минимум участников — двое. Жеребьёвка проводится один раз, после неё новые
+участники присоединиться не могут. Результат остаётся доступен участнику в
+приложении, а участники получают уведомление в Telegram.
 
-Нужны сервер с публичным доменом и HTTPS, Docker с Compose и бот, созданный через [@BotFather](https://t.me/BotFather). В BotFather настройте **Main Mini App** для бота, указав публичный HTTPS-адрес приложения: приглашения используют ссылки `t.me/<имя_бота>?startapp=...`. Сохраните токен бота в секрете.
-
-1. Склонируйте репозиторий на сервер и перейдите в его каталог.
-2. Скопируйте `.env.example` в `.env`, задайте `BOT_TOKEN`, `BOT_USERNAME` без `@` и `APP_URL` — публичный HTTPS-адрес приложения без завершающего `/`.
-3. Запустите `docker compose up -d --build` и проверьте `docker compose logs -f`.
-4. Настройте HTTPS reverse proxy, направляющий запросы домена на `127.0.0.1:3000`. Порт приложения по умолчанию доступен только локально на сервере; TLS и сертификат предоставляет прокси.
-5. Откройте бота в Telegram, отправьте `/start`, откройте приложение и проверьте создание игры, приглашение второго пользователя и жеребьёвку.
-
-Например, Caddy с действующей DNS-записью домена может автоматически выдать сертификат:
-
-```caddyfile
-santa.example.com {
-    reverse_proxy 127.0.0.1:3000
-}
+```
+Telegram ── t.me/<бот>?startapp=… ──▶ мини-приложение (public/)
+                                        │  X-Telegram-Init-Data
+                                        ▼
+                              Node.js 24 + SQLite ──▶ Telegram Bot API
+                                        ▲
+                              nginx (TLS) 127.0.0.1:3000
 ```
 
-Данные SQLite хранятся в Docker volume `santa-data`. Настройте регулярное резервное копирование тома, включая файлы SQLite WAL; для согласованной копии остановите контейнер на время копирования. При обновлении выполните `git pull` и `docker compose up -d --build`. Не удаляйте том при обновлении. Запускайте только один экземпляр бота: используется Telegram long polling и локальная SQLite. Если у бота ранее был установлен webhook, удалите его через Telegram Bot API до запуска polling.
+## Что есть в репозитории
 
-Уведомление о жеребьёвке доставляется только пользователям, которые запустили бота и не заблокировали его. Результат при этом остаётся доступен участнику в приложении. Пользователь без Telegram username отображается с числовым идентификатором.
+| Путь | Назначение |
+|------|------------|
+| `server/index.mjs` | HTTP-сервер, Telegram Web App авторизация, API, бот (long polling) |
+| `server/commands.mjs` | Slash-команды бота — тот же сценарий игры, что в приложении |
+| `server/db.mjs` | Схема и подключение к SQLite |
+| `public/` | Мини-приложение (HTML/CSS/JS, без сборки) |
+| `tests/backend.test.mjs` | Интеграционные тесты API на `node:test` |
+| `tests/commands.test.mjs` | Тесты команд бота на `node:test` |
+| `deploy/install.sh` | Установщик: пользователь, каталоги, systemd, nginx, TLS, таймеры |
+| `deploy/nginx/` | Шаблоны nginx: HTTP-only, HTTPS, ACME companion |
+| `deploy/systemd/` | Юниты службы, автообновления и резервного копирования |
+| `scripts/` | Автообновление из Git, бэкап SQLite, снимок базы |
+| `Dockerfile`, `compose.yaml` | Альтернативный запуск в Docker |
+| `docs/` | Подробная документация |
 
-## Локальная проверка
+## Быстрый старт на сервере
 
-Требуется Node.js 24. Сервер запускается командой `node server/index.mjs` с переменными из `.env.example`, заданными в окружении; сам файл `.env` Node автоматически не загружает. Для тестов: `node --test tests/backend.test.mjs`. Telegram Mini App для полноценной проверки требует запуск из Telegram и публичный HTTPS-адрес.
+Требования: Debian 12 / Ubuntu 22.04+, root, публичный домен с A-записью на
+сервер, бот из [@BotFather](https://t.me/BotFather).
+
+```bash
+git clone https://github.com/Neuroslop-League/secret-santa.git
+cd secret-santa
+sudo ./deploy/install.sh \
+  --domain santa.example.com \
+  --bot-token '123456:AA…' \
+  --bot-username my_santa_bot \
+  --email admin@example.com
+```
+
+Установщик сам поставит nginx и Node.js 24, получит сертификат Let's Encrypt,
+запустит службу, включит ежедневные бэкапы и автообновление из Git. После
+установки останется включить Mini App в BotFather — установщик напечатает
+готовую ссылку.
+
+Подробности: **[docs/DEPLOY.md](docs/DEPLOY.md)**.
+
+## Документация
+
+| Документ | О чём |
+|----------|-------|
+| [docs/DEPLOY.md](docs/DEPLOY.md) | Установка с нуля: бот, DNS, сертификат, проверка |
+| [docs/NGINX.md](docs/NGINX.md) | Reverse proxy: режимы TLS, Cloudflare, свой сертификат |
+| [docs/SYSTEMD.md](docs/SYSTEMD.md) | Службы и таймеры, журналы, ручное управление |
+| [docs/AUTO-UPDATE.md](docs/AUTO-UPDATE.md) | Автообновление из Git: ключи, расписание, откат |
+| [docs/BACKUP.md](docs/BACKUP.md) | Резервное копирование и восстановление базы |
+| [docs/OPERATIONS.md](docs/OPERATIONS.md) | Эксплуатация: смена токена, домена, диагностика |
+| [docs/CONFIGURATION.md](docs/CONFIGURATION.md) | Все переменные окружения и флаги установщика |
+| [docs/BOT-COMMANDS.md](docs/BOT-COMMANDS.md) | Команды бота: весь сценарий в чате |
+| [docs/API.md](docs/API.md) | HTTP API мини-приложения |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Как устроено приложение и БД |
+| [docs/SECURITY.md](docs/SECURITY.md) | Модель угроз, секреты, что делать при утечке |
+| [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Частые проблемы и их решения |
+| [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Локальный запуск, тесты, стиль кода |
+
+## Управление после установки
+
+```bash
+sudo secret-santa-update      # обновиться из Git сейчас
+sudo secret-santa-backup      # создать бэкап базы сейчас
+sudo secret-santa-backup --list
+systemctl status secret-santa # состояние службы
+journalctl -u secret-santa -f # журнал в реальном времени
+curl -fsS https://santa.example.com/healthz
+sudo secret-santa-uninstall   # удалить (данные сохраняются)
+```
+
+## Запуск в Docker (альтернатива)
+
+```bash
+cp .env.example .env   # заполните BOT_TOKEN, BOT_USERNAME, APP_URL
+docker compose up -d --build
+docker compose logs -f
+```
+
+Порт публикуется только на `127.0.0.1:3000`, TLS по-прежнему нужен снаружи
+(nginx или Caddy). Данные хранятся в томе `santa-data`. Раздел
+[Docker](docs/DEPLOY.md#docker) описывает особенности: один экземпляр бота,
+обновление, бэкап тома.
+
+## Команды бота
+
+```
+/new — создать игру          /invite — ссылка-приглашение
+/games — мои игры            /draw — провести жеребьёвку
+/join <ссылка> — войти       /who — кому я дарю
+/game, /open — текущая игра  /wish, /name — пожелание и имя
+/help — вся справка
+```
+
+Полное описание со сценариями: [docs/BOT-COMMANDS.md](docs/BOT-COMMANDS.md).
+
+## Локальная разработка
+
+Нужен Node.js 24. Тесты: `node --test tests/*.test.mjs`. См.
+[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+
+## Лицензия
+
+Репозиторий пока без файла лицензии; уточните условия у владельца перед
+публичным развёртыванием.

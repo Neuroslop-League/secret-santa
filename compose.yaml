@@ -3,9 +3,22 @@ services:
     build: .
     restart: unless-stopped
     env_file: .env
+    # Published on loopback only: TLS terminates in an external proxy
+    # (nginx, Caddy, Traefik) or a platform load balancer.
     ports:
       - "127.0.0.1:3000:3000"
     volumes:
       - santa-data:/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:'+(process.env.PORT||3000)+'/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 volumes:
   santa-data:

@@ -1,0 +1,125 @@
+# Конфигурация
+
+## Переменные окружения
+
+Файл для systemd-установки: `/etc/secret-santa/secret-santa.env` (0600, root).
+Для Docker — `.env` в каталоге репозитория (см. `.env.example`).
+
+| Переменная | Обязательна | По умолчанию | Описание |
+|-----------|-------------|--------------|----------|
+| `BOT_TOKEN` | да | — | Токен из BotFather. Секрет: не попадает в журналы и ответы API. |
+| `BOT_USERNAME` | да | — | Username бота **без** `@`. Используется в ссылках-приглашениях и кнопках. |
+| `APP_URL` | да | — | Публичный URL приложения без завершающего `/`. В production обязан начинаться с `https://` (кроме `NODE_ENV≠production`). |
+| `PORT` | нет | `3000` | Локальный HTTP-порт. В systemd-установке привязан к `127.0.0.1`. |
+| `DATABASE_PATH` | нет | `./data/santa.sqlite` | Путь к файлу SQLite. Каталог создаётся автоматически. |
+| `NODE_ENV` | нет | — | `production` включает требование HTTPS для `APP_URL`. |
+| `BOT_POLLING` | нет | включён | `false` отключает long polling — режим без бота, только API (используется в тестах). |
+| `STATIC_DIR` | нет | `./public` | Каталог со статикой мини-приложения. |
+| `TELEGRAM_ADMIN_CHAT_ID` | нет | — | Chat ID, которому автообновление и бэкап присылают уведомления. |
+| `BOT_RATE_LIMIT` | нет | `20` | Лимит команд/нажатий в минуту на одного пользователя. |
+
+При отсутствии обязательной переменной процесс завершается с ошибкой
+`Set BOT_TOKEN, BOT_USERNAME and APP_URL` — это видно в
+`journalctl -u secret-santa`.
+
+### Пример файла
+
+```ini
+# /etc/secret-santa/secret-santa.env
+BOT_TOKEN=123456789:AAH…
+BOT_USERNAME=my_santa_bot
+APP_URL=https://santa.example.com
+NODE_ENV=production
+PORT=3000
+DATABASE_PATH=/opt/secret-santa/data/santa.sqlite
+# TELEGRAM_ADMIN_CHAT_ID=123456789
+```
+
+После изменения переменных перезапустите службу:
+
+```bash
+sudo systemctl restart secret-santa
+journalctl -u secret-santa -n 20
+```
+
+## Состояние установки
+
+`/etc/secret-santa/install.conf` (0600) создаётся установщиком и читается
+скриптами обновления, бэкапа и удаления:
+
+```bash
+APP_DIR=/opt/secret-santa/app
+DATA_DIR=/opt/secret-santa/data
+BACKUP_DIR=/var/backups/secret-santa
+ENV_FILE=/etc/secret-santa/secret-santa.env
+STATE_DIR=/etc/secret-santa
+SERVICE_NAME=secret-santa
+SERVICE_USER=secret-santa
+APP_PORT=3000
+DOMAIN=santa.example.com
+TLS_MODE=auto
+BRANCH=main
+BACKUP_RETAIN=30
+WEBROOT=/var/www/letsencrypt
+```
+
+| Ключ | Смысл | Меняется вручную? |
+|------|-------|-------------------|
+| `BRANCH` | ветка для автообновления | да |
+| `BACKUP_RETAIN` | сколько снимков хранить | да |
+| `APP_PORT` | локальный порт (должен совпадать с `PORT`) | с осторожностью |
+| `DOMAIN`, `TLS_MODE` | для рендеринга nginx | лучше через установщик |
+| остальное | пути и имена юнитов | через `--app-dir` и т. п. |
+
+## Флаги установщика
+
+```bash
+./deploy/install.sh --help
+```
+
+| Флаг | По умолчанию | Описание |
+|------|--------------|----------|
+| `--domain <host>` | — | Публичный домен; из него выводится `APP_URL` |
+| `--app-url <url>` | — | Полный публичный URL (альтернатива `--domain`) |
+| `--bot-token <token>` | — | Токен бота (или `/etc/secret-santa/bot-token`) |
+| `--bot-username <name>` | — | Username без `@` |
+| `--email <addr>` | без e-mail | Контакт для Let's Encrypt |
+| `--tls <mode>` | `auto` | `auto`, `letsencrypt`, `acme-webroot`, `manual`, `none` |
+| `--cert`, `--key` | — | Сертификат для `--tls manual` |
+| `--expected-ip <ipv4>` | — | Не выпускать сертификат, если DNS указывает не туда |
+| `--app-dir <path>` | `/opt/secret-santa/app` | Каталог кода |
+| `--data-dir <path>` | `/opt/secret-santa/data` | Каталог SQLite |
+| `--backup-dir <path>` | `/var/backups/secret-santa` | Каталог бэкапов |
+| `--port <n>` | `3000` | Локальный порт |
+| `--service-user <name>` | `secret-santa` | Системный пользователь |
+| `--no-nginx` | выкл. | Не настраивать nginx |
+| `--dry-run` | выкл. | Только напечатать шаги |
+| `--help` | — | Справка |
+
+Правила валидации: домен и username проверяются по допустимым символам, порт —
+в диапазоне 1–65535, `APP_URL` должен соответствовать режиму TLS
+(`http://` только с `--tls none`), для `--tls manual` обязательны `--cert` и
+`--key`.
+
+## Флаги скриптов
+
+| Команда | Флаги |
+|---------|-------|
+| `secret-santa-update` | `--dry-run`, `--force`, `--help` |
+| `secret-santa-backup` | `--list` |
+| `secret-santa-uninstall` | `--purge`, `--dry-run`, `--help` |
+
+## Переменные для разработки
+
+При локальном запуске (`node server/index.mjs`) `.env` не читается
+автоматически — экспортируйте переменные сами:
+
+```bash
+export BOT_TOKEN='123:TEST' BOT_USERNAME=test_bot \
+       APP_URL=http://127.0.0.1:3000 BOT_POLLING=false \
+       DATABASE_PATH=/tmp/santa.sqlite PORT=3000
+node server/index.mjs
+```
+
+`BOT_POLLING=false` обязателен, если не хотите, чтобы разработческая копия
+конкурировала с продакшен-ботом за `getUpdates`.

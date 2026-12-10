@@ -1,8 +1,9 @@
 import { createHmac, timingSafeEqual, randomBytes, randomInt } from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
 import { createServer } from 'node:http';
-import { readFile, mkdir } from 'node:fs/promises';
-import { resolve, extname, dirname } from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { resolve, extname } from 'node:path';
+import { openDatabase } from './db.mjs';
+import { createCommands } from './commands.mjs';
 
 const token = process.env.BOT_TOKEN;
 const appUrl = process.env.APP_URL?.replace(/\/$/, '');
@@ -10,15 +11,7 @@ const botUsername = process.env.BOT_USERNAME?.replace(/^@/, '');
 if (!token || !appUrl || !botUsername) throw new Error('Set BOT_TOKEN, BOT_USERNAME and APP_URL');
 if (!appUrl.startsWith('https://') && process.env.NODE_ENV === 'production') throw new Error('APP_URL must use HTTPS');
 const dbPath = process.env.DATABASE_PATH || './data/santa.sqlite';
-await mkdir(dirname(resolve(dbPath)), { recursive: true });
-const db = new DatabaseSync(dbPath);
-db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
-CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, username TEXT, first_name TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS groups(id INTEGER PRIMARY KEY, name TEXT NOT NULL, owner_id INTEGER NOT NULL REFERENCES users(id), invite_token TEXT NOT NULL UNIQUE, started INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS members(group_id INTEGER NOT NULL REFERENCES groups(id), user_id INTEGER NOT NULL REFERENCES users(id), name TEXT NOT NULL, wish TEXT NOT NULL DEFAULT '', recipient_id INTEGER REFERENCES users(id), PRIMARY KEY(group_id,user_id));`);
-const q = (sql, ...args) => db.prepare(sql).get(...args);
-const all = (sql, ...args) => db.prepare(sql).all(...args);
-const run = (sql, ...args) => db.prepare(sql).run(...args);
+const { db, q, all, run } = await openDatabase(dbPath);
 const error = (status, message) => Object.assign(new Error(message), { status });
 function authenticate(raw) {
   if (!raw || raw.length > 8192) throw error(401, 'Откройте приложение через Telegram');
@@ -68,9 +61,126 @@ async function handleApi(req,res,path) {
 }
 const root=resolve(process.env.STATIC_DIR || './public');
 const mime={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.png':'image/png','.ico':'image/x-icon','.webp':'image/webp'};
-const server=createServer(async(req,res)=>{ try { const path=new URL(req.url,'http://localhost').pathname; if(path.startsWith('/api/')) return await handleApi(req,res,path); if(req.method!=='GET') throw error(405,'Метод не поддерживается'); const target=resolve(root, `.${decodeURIComponent(path==='/'?'/index.html':path)}`); if(target!==root && !target.startsWith(root+ (process.platform==='win32'?'\\':'/'))) throw error(404,'Не найдено'); const file=await readFile(target); res.writeHead(200,{'Content-Type':mime[extname(target)] || 'application/octet-stream','X-Content-Type-Options':'nosniff'}); res.end(file); } catch(e){ const status=e.status || (e.code==='ENOENT'?404:500); if(status===500) console.error(e); if(!res.headersSent) res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'}); res.end(JSON.stringify({error:status===500?'Внутренняя ошибка сервера':e.message})); } });
+const server=createServer(async(req,res)=>{ try { const path=new URL(req.url,'http://localhost').pathname;
+ // Liveness probe used by systemd/nginx/Docker health checks. It also verifies that SQLite answers.
+ if(path==='/healthz') { q('SELECT 1'); res.writeHead(200,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'}); return res.end('{"status":"ok"}'); }
+ if(path.startsWith('/api/')) return await handleApi(req,res,path); if(req.method!=='GET') throw error(405,'Метод не поддерживается'); const target=resolve(root, `.${decodeURIComponent(path==='/'?'/index.html':path)}`); if(target!==root && !target.startsWith(root+ (process.platform==='win32'?'\\':'/'))) throw error(404,'Не найдено'); const file=await readFile(target); res.writeHead(200,{'Content-Type':mime[extname(target)] || 'application/octet-stream','X-Content-Type-Options':'nosniff'}); res.end(file); } catch(e){ const status=e.status || (e.code==='ENOENT'?404:500); if(status===500) console.error(e); if(!res.headersSent) res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'}); res.end(JSON.stringify({error:status===500?'Внутренняя ошибка сервера':e.message})); } });
 server.listen(Number(process.env.PORT || 3000),'0.0.0.0',()=>console.log('Secret Santa server started'));
-async function poll() { let offset=0; while(true) { try { const updates=await telegram('getUpdates',{offset,timeout:25,allowed_updates:['message']}); for(const update of updates) { offset=update.update_id+1; const msg=update.message; if(msg?.text?.match(/^\/start(?:@\w+)?(?:\s|$)/)) { await telegram('sendMessage',{chat_id:msg.chat.id,text:'🎄 Добро пожаловать в Тайного Санту! Создавайте группы, делитесь приглашениями и обменивайтесь подарками.',reply_markup:{inline_keyboard:[[{text:'Открыть Тайного Санту',web_app:{url:appUrl}}]]}}).catch(e=>console.error('Reply failed:',e.message)); } } } catch(e) { console.error('Telegram polling:',e.message); await new Promise(r=>setTimeout(r,3000)); } } }
-if(process.env.BOT_POLLING !== 'false') poll();
 
+// --- Telegram bot -----------------------------------------------------------
+// The bot mirrors the Mini App: the same games, the same rules, the same data,
+// but usable from any chat with slash commands. See server/commands.mjs.
 
+// Outgoing notification helper shared with the command handlers.
+function notify(chatId, text, keyboard) {
+  const reply_markup = keyboard && keyboard.length ? { inline_keyboard: keyboard } : undefined;
+  return telegram('sendMessage', { chat_id: chatId, text, parse_mode: 'HTML', disable_web_page_preview: true, ...(reply_markup ? { reply_markup } : {}) });
+}
+
+const commands = createCommands({ db, q, all, run, notify, botUsername });
+
+// Menus shown by Telegram when the user types "/".
+const BOT_COMMANDS = [
+  ['new', 'Создать игру'],
+  ['games', 'Мои игры'],
+  ['game', 'Текущая игра'],
+  ['open', 'Открыть игру'],
+  ['join', 'Присоединиться по ссылке'],
+  ['invite', 'Ссылка-приглашение'],
+  ['wish', 'Пожелание к подарку'],
+  ['name', 'Имя в игре'],
+  ['draw', 'Провести жеребьёвку'],
+  ['who', 'Кому я дарю'],
+  ['cancel', 'Отменить действие'],
+  ['help', 'Справка'],
+].map(([command, description]) => ({ command, description }));
+
+// A single user pressing buttons in a loop should not hammer the Bot API or
+// the database. Limit covers commands and button presses alike.
+const RATE_LIMIT = { max: Number(process.env.BOT_RATE_LIMIT || 20), windowMs: 60000 };
+const rate = new Map();
+function rateLimited(userId) {
+  const now = Date.now();
+  const entry = rate.get(userId);
+  if (!entry || now - entry.start > RATE_LIMIT.windowMs) {
+    rate.set(userId, { start: now, count: 1 });
+    return false;
+  }
+  entry.count += 1;
+  return entry.count > RATE_LIMIT.max;
+}
+
+// Telegram identity -> local user row (the Mini App does the same on first open).
+function botUser(from) {
+  const name = String(from.first_name || 'Участник').slice(0, 80);
+  run('INSERT INTO users(id,username,first_name) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET username=excluded.username,first_name=excluded.first_name',
+    from.id, typeof from.username === 'string' ? from.username : null, String(from.first_name || 'Участник').slice(0, 128));
+  return { id: from.id, name, username: typeof from.username === 'string' ? from.username : null };
+}
+
+async function sendResult(chatId, result) {
+  if (!result) return;
+  const keyboard = result.keyboard && result.keyboard.length ? { inline_keyboard: result.keyboard } : undefined;
+  await telegram('sendMessage', {
+    chat_id: chatId, text: result.text, parse_mode: 'HTML', disable_web_page_preview: true,
+    ...(keyboard ? { reply_markup: keyboard } : {}),
+  });
+}
+
+async function handleUpdate(update) {
+  if (update.callback_query) {
+    const query = update.callback_query;
+    if (!query.from) return;
+    await telegram('answerCallbackQuery', { callback_query_id: query.id }).catch(() => {});
+    if (rateLimited(query.from.id)) {
+      await notify(query.from.id, 'Слишком много запросов подряд. Подождите минуту.').catch(() => {});
+      return;
+    }
+    const result = commands.handleCallback(botUser(query.from), query.data);
+    if (result) await sendResult(query.from.id, result);
+    return;
+  }
+  const message = update.message;
+  const from = message?.from;
+  if (!from || typeof message.text !== 'string') return;
+  // Games are personal: in groups and channels the bot stays silent so that a
+  // recipient is never revealed to the whole chat.
+  if (message.chat?.type !== 'private') return;
+  const isCommand = message.text.trimStart().startsWith('/');
+  if (isCommand && rateLimited(from.id)) {
+    await notify(from.id, 'Слишком много команд подряд. Подождите минуту.').catch(() => {});
+    return;
+  }
+  const user = botUser(from);
+  const result = commands.handleText(user, message.text);
+  if (result) {
+    await sendResult(from.id, result);
+  } else if (!isCommand) {
+    // Unrecognised free text: point at the available commands instead of silence.
+    await notify(from.id, 'Не понял сообщение. Список команд: /help').catch(() => {});
+  }
+}
+
+async function poll() {
+  let offset = 0;
+  while (true) {
+    try {
+      const updates = await telegram('getUpdates', { offset, timeout: 25, allowed_updates: ['message', 'callback_query'] });
+      for (const update of updates) {
+        offset = update.update_id + 1;
+        // One malformed update must not stop the bot for everyone else.
+        await handleUpdate(update).catch(e => console.error('Update handling failed:', e.message));
+      }
+    } catch (e) {
+      console.error('Telegram polling:', e.message);
+      await new Promise(r => setTimeout(r, 3000));
+    }
+  }
+}
+
+if (process.env.BOT_POLLING !== 'false') {
+  telegram('setMyCommands', { commands: BOT_COMMANDS })
+    .then(() => console.log(`Bot commands registered: ${BOT_COMMANDS.length}`))
+    .catch(e => console.error('setMyCommands failed:', e.message));
+  poll();
+}
