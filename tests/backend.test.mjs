@@ -13,6 +13,11 @@ after(async()=>{child.kill(); await new Promise(r=>child.once('exit',r)); await 
 function auth(id, age=0){ const p=new URLSearchParams({auth_date:String(Math.floor(Date.now()/1000)-age),user:JSON.stringify({id,first_name:`User ${id}`,username:`user${id}`})}); const data=[...p].sort(([a],[b])=>a<b?-1:a>b?1:0).map(([k,v])=>`${k}=${v}`).join('\n'); const key=createHmac('sha256','WebAppData').update(token).digest(); p.set('hash',createHmac('sha256',key).update(data).digest('hex')); return p.toString(); }
 async function api(path, id, method='GET', data, raw){const r=await fetch(`http://127.0.0.1:${port}/api${path}`,{method,headers:{'X-Telegram-Init-Data':raw??auth(id),'content-type':'application/json'},body:data===undefined?undefined:JSON.stringify(data)});return [r.status,await r.json()];}
 for(let i=0;i<100;i++){try{await fetch(`http://127.0.0.1:${port}/`);break;}catch{await new Promise(r=>setTimeout(r,50));if(i===99)throw Error(logs);}}
+test('health endpoint answers without authentication',async()=>{
+ const response=await fetch(`http://127.0.0.1:${port}/healthz`);
+ assert.equal(response.status,200);
+ assert.deepEqual(await response.json(),{status:'ok'});
+});
 test('authentication, membership and private draw',async()=>{
  assert.equal((await api('/me',1,'GET',undefined,'invalid'))[0],401);
  assert.equal((await api('/me',1,'GET',undefined,auth(1,90000)))[0],401);
