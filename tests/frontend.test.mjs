@@ -106,7 +106,7 @@ test('the Mini App ships a language switch wired to both dictionaries', async ()
   const html = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
   // i18n.js must load before app.js, and both must be deferred local scripts.
   const scripts = [...html.matchAll(/<script defer src="([^"]+)"><\/script>/g)].map(match => match[1]);
-  assert.deepEqual(scripts, ['/snow.js', '/i18n.js', '/app.js']);
+  assert.deepEqual(scripts, ['/snow.js', '/i18n.js', '/activities.js', '/app.js']);
   assert.match(html, /id="settings-open"/);
   const app = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
   assert.match(app, /data-lang="ru"/);

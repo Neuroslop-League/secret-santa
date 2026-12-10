@@ -140,22 +140,11 @@ function memberRow(m, g) {
   return `<div class="member"><span class="avatar" data-avatar-user="${esc(m.id)}" data-has-avatar="${m.has_avatar ? '1' : '0'}">${esc((m.name || '?').slice(0, 1).toUpperCase())}</span><div><strong>${esc(m.name)}${isMe ? t('you') : ''}</strong><small>${esc(identity(m))}</small></div>${String(m.id) === String(g.owner_id) ? `<span class="owner">${t('organiser')}</span>` : ''}${kick}</div>`;
 }
 
-// Mini-games of this game. The engine ships no games yet, so this renders the
-// empty state and stays out of the way until one is registered server-side.
-function minigamesSection(g, rounds) {
-  if (!g.is_owner && rounds.length === 0) return '';
-  const body = rounds.length
-    ? rounds.map(r => `<div class="member"><span class="avatar">🎲</span><div><strong>${esc(r.title[lang] || r.title.ru || r.game)}</strong><small>${esc(r.status)}</small></div></div>`).join('')
-    : `<p class="muted">${t('minigamesEmpty')}</p>`;
-  return `<section class="card"><div class="section-head" style="margin:0 0 10px"><h2>${t('minigames')}</h2><span class="muted">${rounds.length}</span></div>${body}<p class="hint">${t('minigamesHint')}</p></section>`;
-}
-
 async function openGroup(id) {
   currentScreen = () => openGroup(id); clearAvatarURLs();
   showNotice('');
   root.innerHTML = `<div class="loading">${t('opening')}</div>`;
   const g = await api('/groups/' + encodeURIComponent(id));
-  const roundsPromise = api('/groups/' + encodeURIComponent(id) + '/minigames').then(r => r.rounds || []).catch(() => []);
   const self = g.members.find(m => String(m.id) === String(me.id));
   const filled = g.members.filter(m => (m.wish || '').trim()).length;
   const pairs = (g.exclusions || []).map(({ user_id, excluded_user_id }) => ({
@@ -172,9 +161,10 @@ async function openGroup(id) {
   <section class="card"><div class="section-head" style="margin:0 0 14px"><h2>${t('aboutYou')}</h2></div><form id="profile" class="form-stack"><div class="field"><label>${t('avatarLabel')}</label><div class="avatar-editor"><span class="avatar avatar-large" data-avatar-user="${esc(me.id)}" data-has-avatar="${self?.has_avatar ? '1' : '0'}">${esc((self?.name || '?').slice(0, 1).toUpperCase())}</span><div><label class="button secondary small avatar-upload" for="avatar-file">${t('avatarChoose')}</label><input id="avatar-file" type="file" accept="image/jpeg,image/png,image/webp" class="visually-hidden">${self?.has_avatar ? `<button id="avatar-remove" type="button" class="button text avatar-remove">${t('avatarRemove')}</button>` : ''}</div></div><p class="hint">${t('avatarHint')}</p></div><div class="field"><label for="profile-name">${t('nameInGame')}</label><input id="profile-name" maxlength="80" required value="${esc(self?.name || '')}" placeholder="${t('howToCall')}"></div><div class="field"><label for="profile-wish">${t('giftWish')}</label><textarea id="profile-wish" maxlength="1000" placeholder="${t('wishPlaceholder')}">${esc(self?.wish || '')}</textarea><p class="hint">${t('wishHint')}</p></div><button class="button secondary full" type="submit">${t('save')}</button></form></section>
   ${!g.started && g.is_owner ? `<section class="card"><h2>${t('excludedPairs')}</h2><p class="muted">${t('excludedPairsHint')}</p>${pairs.length ? `<div class="pairs">${pairs.map(pair => `<span class="pair">${esc(pair.a.name)} ⇄ ${esc(pair.b.name)}<button data-unexclude="${esc(pair.b.id)}" title="${t('excludeMember')}">×</button></span>`).join('')}</div>` : ''}<form id="pair" class="stack"><div class="field"><label for="pair-user">${t('member')}</label><select id="pair-user" class="field">${g.members.filter(m => String(m.id) !== String(me.id)).map(m => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('')}</select></div><button class="button secondary full" type="submit">${t('doNotGiftEachOther')}</button></form></section>` : ''}
   ${!g.started ? `<section class="card"><h2>${t('inviteFriends')}</h2><p class="muted">${t('inviteHint')}</p><div class="actions"><button id="invite" class="button secondary full">${t('shareInvite')}</button>${g.is_owner ? `<button id="draw" class="button full">${t('runDraw')}</button><p class="hint">${t('drawHint')}</p>` : ''}<button id="leave" class="button text full" style="color:#8c4e39">${t('leaveGame')}</button></div></section>` : `<section class="card"><p class="muted">${t('drawnNote')}</p>${g.is_owner ? `<button id="redraw" class="button secondary full" style="margin-top:10px">${t('shuffleAgain')}</button>` : ''}</section>`}
-  <div id="minigames-slot"></div>`;
+  <section class="card"><h2>${t('minigames')}</h2><p class="muted">${t('activitiesIntro')}</p><button id="activities-open" class="button secondary full">${t('activitiesOpen')}</button></section>`;
 
   on('back', 'click', () => home().catch(e => showNotice(e.message)));
+  on('activities-open', 'click', () => openActivities(id).catch(e => showNotice(e.message)));
   loadAvatars(id);
   on('avatar-file', 'change', e => { const input = e.currentTarget; const file = input.files[0]; if (!file) return; action(input, async () => { try { const name = document.getElementById('profile-name').value, wish = document.getElementById('profile-wish').value; const image = await resizeAvatar(file); await avatarRequest(id, 'POST', image); await openGroup(id); document.getElementById('profile-name').value = name; document.getElementById('profile-wish').value = wish; showNotice(t('avatarSaved')); } finally { input.value = ''; } }); });
   on('avatar-remove', 'click', e => action(e.currentTarget, async () => { const name = document.getElementById('profile-name').value, wish = document.getElementById('profile-wish').value; await avatarRequest(id, 'DELETE'); await openGroup(id); document.getElementById('profile-name').value = name; document.getElementById('profile-wish').value = wish; showNotice(t('avatarRemoved')); }));
@@ -265,11 +255,6 @@ async function openGroup(id) {
     });
   });
 
-  // Rounds load after the main card so a slow read never blocks the screen.
-  roundsPromise.then(rounds => {
-    const slot = document.getElementById('minigames-slot');
-    if (slot) slot.innerHTML = minigamesSection(g, rounds);
-  }).catch(() => {});
 }
 
 async function init() {

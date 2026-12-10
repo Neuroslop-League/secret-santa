@@ -9,6 +9,7 @@ import { createMiniGames } from './minigames.mjs';
 import { translator, resolveLocale, translate, LOCALES } from './i18n.mjs';
 import { startReminderTimer } from './reminders.mjs';
 import { validAvatarJpeg } from './avatar.mjs';
+import { createActivities } from './activities.mjs';
 
 const token = process.env.BOT_TOKEN;
 const appUrl = process.env.APP_URL?.replace(/\/$/, '');
@@ -20,6 +21,7 @@ if (!appUrl.startsWith('https://') && process.env.NODE_ENV === 'production') thr
 const dbPath = process.env.DATABASE_PATH || './data/santa.sqlite';
 const { db, q, all, run, close: closeDb } = await openDatabase(dbPath);
 const domain = createDomain({ db, q, all, run });
+const activities = createActivities({ db, q, all, run });
 // The mini-game engine is wired up empty on purpose: games are registered here
 // once they exist (see docs/ARCHITECTURE.md), and the API surface below already
 // works for them.
@@ -230,7 +232,13 @@ async function handleApi(req, res, path) {
   const view = game => domain.groupView(game, uid);
   let out;
 
-  if (path === '/api/me' && req.method === 'GET') {
+  const activitiesMatch = path.match(/^\/api\/groups\/(\d+)\/activities$/);
+  if (activitiesMatch) {
+    const id = Number(activitiesMatch[1]);
+    if (req.method === 'GET') out = activities.view(id, uid, res.locale);
+    else if (req.method === 'POST') out = activities.act(id, uid, body, res.locale);
+    else throw error(405, 'api.unsupportedMethod');
+  } else if (path === '/api/me' && req.method === 'GET') {
     out = {
       id: uid,
       username: u.username || null,
