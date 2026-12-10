@@ -17,6 +17,8 @@
 | `STATIC_DIR` | нет | `./public` | Каталог со статикой мини-приложения. |
 | `TELEGRAM_ADMIN_CHAT_ID` | нет | — | Chat ID, которому автообновление и бэкап присылают уведомления. |
 | `BOT_RATE_LIMIT` | нет | `20` | Лимит команд/нажатий в минуту на одного пользователя. |
+| `API_RATE_LIMIT` | нет | `60` | Лимит мутирующих запросов API в минуту на пользователя. |
+| `REMINDER_INTERVAL_MS` | нет | `60000` | Как часто проверять дедлайны для напоминаний. |
 
 При отсутствии обязательной переменной процесс завершается с ошибкой
 `Set BOT_TOKEN, BOT_USERNAME and APP_URL` — это видно в
@@ -33,6 +35,8 @@ NODE_ENV=production
 PORT=3000
 DATABASE_PATH=/opt/secret-santa/data/santa.sqlite
 # TELEGRAM_ADMIN_CHAT_ID=123456789
+# API_RATE_LIMIT=60
+# REMINDER_INTERVAL_MS=60000
 ```
 
 После изменения переменных перезапустите службу:

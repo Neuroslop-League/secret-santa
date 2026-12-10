@@ -5,32 +5,251 @@ import { spawn } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-const dir=await mkdtemp(join(tmpdir(),'santa-'));
-const token='123:TEST'; const port=23579;
-const child=spawn(process.execPath,['server/index.mjs'],{env:{...process.env,BOT_TOKEN:token,BOT_USERNAME:'test_bot',APP_URL:'https://example.com',BOT_POLLING:'false',PORT:String(port),DATABASE_PATH:join(dir,'test.sqlite')},stdio:'pipe'});
-let logs=''; child.stderr.on('data',x=>logs+=x); child.stdout.on('data',x=>logs+=x);
-after(async()=>{child.kill(); await new Promise(r=>child.once('exit',r)); await rm(dir,{recursive:true,force:true});});
-function auth(id, age=0){ const p=new URLSearchParams({auth_date:String(Math.floor(Date.now()/1000)-age),user:JSON.stringify({id,first_name:`User ${id}`,username:`user${id}`})}); const data=[...p].sort(([a],[b])=>a<b?-1:a>b?1:0).map(([k,v])=>`${k}=${v}`).join('\n'); const key=createHmac('sha256','WebAppData').update(token).digest(); p.set('hash',createHmac('sha256',key).update(data).digest('hex')); return p.toString(); }
-async function api(path, id, method='GET', data, raw){const r=await fetch(`http://127.0.0.1:${port}/api${path}`,{method,headers:{'X-Telegram-Init-Data':raw??auth(id),'content-type':'application/json'},body:data===undefined?undefined:JSON.stringify(data)});return [r.status,await r.json()];}
-for(let i=0;i<100;i++){try{await fetch(`http://127.0.0.1:${port}/`);break;}catch{await new Promise(r=>setTimeout(r,50));if(i===99)throw Error(logs);}}
-test('health endpoint answers without authentication',async()=>{
- const response=await fetch(`http://127.0.0.1:${port}/healthz`);
- assert.equal(response.status,200);
- assert.deepEqual(await response.json(),{status:'ok'});
+
+// The whole suite runs against one real server process with a throwaway database,
+// so routing, authentication, headers and rate limiting are exercised end to end.
+const dir = await mkdtemp(join(tmpdir(), 'santa-'));
+const token = '123:TEST';
+const port = 23579;
+const child = spawn(process.execPath, ['server/index.mjs'], {
+  env: {
+    ...process.env,
+    BOT_TOKEN: token,
+    BOT_USERNAME: 'test_bot',
+    APP_URL: 'https://example.com',
+    BOT_POLLING: 'false',
+    PORT: String(port),
+    DATABASE_PATH: join(dir, 'test.sqlite'),
+    // Keep the limiter reachable inside a single test file.
+    API_RATE_LIMIT: '60',
+  },
+  stdio: 'pipe',
 });
-test('authentication, membership and private draw',async()=>{
- assert.equal((await api('/me',1,'GET',undefined,'invalid'))[0],401);
- assert.equal((await api('/me',1,'GET',undefined,auth(1,90000)))[0],401);
- let [status,g]=await api('/groups',1,'POST',{name:'Семья'}); assert.equal(status,200); const id=g.id, invite=g.invite_token;
- assert.equal((await api(`/groups/${id}`,2))[0],404);
- assert.equal((await api(`/groups/${id}/draw`,1,'POST',{}))[0],400);
- for(const user of [2,3]) assert.equal((await api('/groups/join',user,'POST',{token:invite}))[0],200);
- assert.equal((await api(`/groups/${id}/draw`,2,'POST',{}))[0],403);
- assert.equal((await api(`/groups/${id}/me`,2,'PATCH',{name:'Аня',wish:'Книга'}))[0],200);
- [status,g]=await api(`/groups/${id}/draw`,1,'POST',{}); assert.equal(status,200); assert.equal(g.started,true);
- const views=await Promise.all([1,2,3].map(async id=>(await api(`/groups/${g.id}`,id))[1]));
- assert.equal(new Set(views.map(v=>v.recipient.id)).size,3);
- views.forEach((v,i)=>{ assert.notEqual(v.recipient.id,i+1); assert.ok(!JSON.stringify(v.members).includes('recipient_id')); });
- assert.equal((await api(`/groups/${id}/draw`,1,'POST',{}))[0],409);
- assert.equal((await api('/groups/join',4,'POST',{token:invite}))[0],409);
+let logs = '';
+child.stderr.on('data', x => logs += x);
+child.stdout.on('data', x => logs += x);
+after(async () => {
+  child.kill();
+  await new Promise(r => child.once('exit', r));
+  await rm(dir, { recursive: true, force: true });
+});
+
+function auth(id, age = 0) {
+  const p = new URLSearchParams({ auth_date: String(Math.floor(Date.now() / 1000) - age), user: JSON.stringify({ id, first_name: `User ${id}`, username: `user${id}` }) });
+  const data = [...p].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([k, v]) => `${k}=${v}`).join('\n');
+  const key = createHmac('sha256', 'WebAppData').update(token).digest();
+  p.set('hash', createHmac('sha256', key).update(data).digest('hex'));
+  return p.toString();
+}
+const base = `http://127.0.0.1:${port}`;
+async function api(path, id, method = 'GET', data, raw, headers = {}) {
+  const r = await fetch(`${base}/api${path}`, {
+    method,
+    headers: { 'X-Telegram-Init-Data': raw ?? auth(id), 'content-type': 'application/json', ...headers },
+    body: data === undefined ? undefined : JSON.stringify(data),
+  });
+  return [r.status, await r.json(), r];
+}
+for (let i = 0; i < 100; i++) {
+  try { await fetch(`${base}/`); break; } catch {
+    await new Promise(r => setTimeout(r, 50));
+    if (i === 99) throw Error(logs);
+  }
+}
+
+test('health endpoint keeps its shape and reports runtime state', async () => {
+  const response = await fetch(`${base}/healthz`);
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.status, 'ok');
+  // New, additive fields: existing monitors only read "status".
+  assert.equal(typeof body.uptime, 'number');
+  assert.ok(body.uptime >= 0);
+  assert.equal(body.polling, false);
+  assert.equal(body.last_poll_at, null);
+});
+
+test('authentication, membership and private draw', async () => {
+  assert.equal((await api('/me', 1, 'GET', undefined, 'invalid'))[0], 401);
+  assert.equal((await api('/me', 1, 'GET', undefined, auth(1, 90000)))[0], 401);
+  let [status, g] = await api('/groups', 1, 'POST', { name: 'Семья' });
+  assert.equal(status, 200);
+  const id = g.id;
+  const invite = g.invite_token;
+  // New fields are present and default sensibly.
+  assert.equal(g.budget, '');
+  assert.equal(g.deadline_at, null);
+  assert.equal(g.wishes_filled, 0);
+  assert.deepEqual(g.exclusions, []);
+
+  assert.equal((await api(`/groups/${id}`, 2))[0], 404);
+  assert.equal((await api(`/groups/${id}/draw`, 1, 'POST', {}))[0], 400);
+  for (const user of [2, 3]) assert.equal((await api('/groups/join', user, 'POST', { token: invite }))[0], 200);
+  assert.equal((await api(`/groups/${id}/draw`, 2, 'POST', {}))[0], 403);
+  assert.equal((await api(`/groups/${id}/me`, 2, 'PATCH', { name: 'Аня', wish: 'Книга' }))[0], 200);
+  [status, g] = await api(`/groups/${id}/draw`, 1, 'POST', {});
+  assert.equal(status, 200);
+  assert.equal(g.started, true);
+  const views = await Promise.all([1, 2, 3].map(async userId => (await api(`/groups/${g.id}`, userId))[1]));
+  assert.equal(new Set(views.map(v => v.recipient.id)).size, 3);
+  views.forEach((v, i) => {
+    assert.notEqual(v.recipient.id, i + 1);
+    assert.ok(!JSON.stringify(v.members).includes('recipient_id'));
+  });
+  assert.equal((await api(`/groups/${id}/draw`, 1, 'POST', {}))[0], 409);
+  assert.equal((await api('/groups/join', 4, 'POST', { token: invite }))[0], 409);
+});
+
+test('game details: budget and deadline are owner-only and validated', async () => {
+  const [, g] = await api('/groups', 10, 'POST', { name: 'Офис' });
+  assert.equal((await api(`/groups/${g.id}`, 11, 'PATCH', { budget: '500' }))[0], 404);
+  await api('/groups/join', 11, 'POST', { token: g.invite_token });
+  assert.equal((await api(`/groups/${g.id}`, 11, 'PATCH', { budget: '500' }))[0], 403);
+
+  const [status, updated] = await api(`/groups/${g.id}`, 10, 'PATCH', { budget: '2000 ₽', deadline_at: 1893456000, name: 'Офис 2' });
+  assert.equal(status, 200);
+  assert.equal(updated.budget, '2000 ₽');
+  assert.equal(updated.deadline_at, 1893456000);
+  assert.equal(updated.name, 'Офис 2');
+  // Validation failures are 400s and never partially applied.
+  assert.equal((await api(`/groups/${g.id}`, 10, 'PATCH', { budget: 'x'.repeat(81) }))[0], 400);
+  assert.equal((await api(`/groups/${g.id}`, 10, 'PATCH', { name: '   ' }))[0], 400);
+  assert.equal((await api(`/groups/${g.id}`, 10, 'PATCH', { deadline_at: -5 }))[0], 400);
+  const [, unchanged] = await api(`/groups/${g.id}`, 10);
+  assert.equal(unchanged.budget, '2000 ₽');
+});
+
+test('wish progress and reminders for members without a wish', async () => {
+  const [, g] = await api('/groups', 20, 'POST', { name: 'Прогресс' });
+  await api('/groups/join', 21, 'POST', { token: g.invite_token });
+  await api('/groups/join', 22, 'POST', { token: g.invite_token });
+  await api(`/groups/${g.id}/me`, 20, 'PATCH', { wish: 'Плед' });
+  const [, view] = await api(`/groups/${g.id}`, 20);
+  assert.equal(view.wishes_filled, 1);
+  assert.equal(view.members.length, 3);
+
+  assert.equal((await api(`/groups/${g.id}/remind`, 21, 'POST', {}))[0], 403);
+  const [status, reminded] = await api(`/groups/${g.id}/remind`, 20, 'POST', {});
+  assert.equal(status, 200);
+  assert.equal(reminded.reminded, 2); // only the two without a wish
+});
+
+test('exclusions block a pair and impossible constraints leave the game untouched', async () => {
+  const [, g] = await api('/groups', 30, 'POST', { name: 'Пары' });
+  await api('/groups/join', 31, 'POST', { token: g.invite_token });
+  // Non-owners cannot change exclusions.
+  assert.equal((await api(`/groups/${g.id}/exclude`, 31, 'POST', { user_id: 30 }))[0], 403);
+  const [status, withPair] = await api(`/groups/${g.id}/exclude`, 30, 'POST', { user_id: 31 });
+  assert.equal(status, 200);
+  assert.deepEqual(withPair.exclusions, [{ user_id: 30, excluded_user_id: 31 }]);
+
+  // Two players with a mutual ban make any cycle impossible.
+  const [drawStatus, drawBody] = await api(`/groups/${g.id}/draw`, 30, 'POST', {});
+  assert.equal(drawStatus, 409);
+  assert.match(drawBody.error, /Ограничения несовместимы/);
+  const [, after] = await api(`/groups/${g.id}`, 30);
+  assert.equal(after.started, false, 'no partial draw happened');
+  assert.ok(after.members.every(member => member.recipient === undefined));
+
+  // Removing the ban makes the draw possible again.
+  await api(`/groups/${g.id}/exclude`, 30, 'POST', { user_id: 31, remove: true });
+  const [okStatus] = await api(`/groups/${g.id}/draw`, 30, 'POST', {});
+  assert.equal(okStatus, 200);
+});
+
+test('leave: ownership hand-over, last member deletes the game, closed after draw', async () => {
+  const [, g] = await api('/groups', 40, 'POST', { name: 'Уход' });
+  await api('/groups/join', 41, 'POST', { token: g.invite_token });
+  await api('/groups/join', 42, 'POST', { token: g.invite_token });
+
+  // The owner leaves: the earliest remaining member inherits the game.
+  const [status, afterOwner] = await api(`/groups/${g.id}/leave`, 40, 'POST', {});
+  assert.equal(status, 200);
+  assert.equal(afterOwner.owner_id, 41);
+  assert.equal(afterOwner.members.length, 2);
+  assert.equal((await api(`/groups/${g.id}`, 40))[0], 404);
+
+  // Everyone else leaves: the game disappears instead of lingering ownerless.
+  assert.equal((await api(`/groups/${g.id}/leave`, 41, 'POST', {}))[0], 200);
+  const [lastStatus, lastBody] = await api(`/groups/${g.id}/leave`, 42, 'POST', {});
+  assert.equal(lastStatus, 200);
+  assert.equal(lastBody.deleted, true);
+  assert.equal((await api(`/groups/${g.id}`, 42))[0], 404);
+
+  // After the draw leaving is refused.
+  const [, drawn] = await api('/groups', 50, 'POST', { name: 'Закрытая' });
+  await api('/groups/join', 51, 'POST', { token: drawn.invite_token });
+  await api(`/groups/${drawn.id}/draw`, 50, 'POST', {});
+  const [closed] = await api(`/groups/${drawn.id}/leave`, 51, 'POST', {});
+  assert.equal(closed, 409);
+});
+
+test('kick: owner only, not self, not after the draw', async () => {
+  const [, g] = await api('/groups', 60, 'POST', { name: 'Изгнание' });
+  await api('/groups/join', 61, 'POST', { token: g.invite_token });
+  await api('/groups/join', 62, 'POST', { token: g.invite_token });
+
+  assert.equal((await api(`/groups/${g.id}/kick`, 61, 'POST', { user_id: 62 }))[0], 403);
+  assert.equal((await api(`/groups/${g.id}/kick`, 60, 'POST', { user_id: 60 }))[0], 400);
+  assert.equal((await api(`/groups/${g.id}/kick`, 60, 'POST', { user_id: 999 }))[0], 404);
+  const [status, view] = await api(`/groups/${g.id}/kick`, 60, 'POST', { user_id: 62 });
+  assert.equal(status, 200);
+  assert.deepEqual(view.members.map(member => member.id).sort(), [60, 61]);
+  assert.equal((await api(`/groups/${g.id}`, 62))[0], 404);
+
+  await api(`/groups/${g.id}/draw`, 60, 'POST', {});
+  assert.equal((await api(`/groups/${g.id}/kick`, 60, 'POST', { user_id: 61 }))[0], 409);
+});
+
+test('redraw: owner only, throttled, keeps everybody gift-giving', async () => {
+  const [, g] = await api('/groups', 70, 'POST', { name: 'Пересдача' });
+  for (const user of [71, 72, 73]) await api('/groups/join', user, 'POST', { token: g.invite_token });
+  assert.equal((await api(`/groups/${g.id}/redraw`, 70, 'POST', {}))[0], 409, 'cannot redraw before the draw');
+  await api(`/groups/${g.id}/draw`, 70, 'POST', {});
+  assert.equal((await api(`/groups/${g.id}/redraw`, 71, 'POST', {}))[0], 403);
+  const [first, body] = await api(`/groups/${g.id}/redraw`, 70, 'POST', {});
+  assert.equal(first, 429, 'cooldown applies right after the draw');
+  assert.match(body.error, /через \d+ мин/);
+
+  const views = await Promise.all([70, 71, 72, 73].map(async userId => (await api(`/groups/${g.id}`, userId))[1]));
+  assert.equal(new Set(views.map(v => v.recipient.id)).size, 4);
+  views.forEach((view, index) => assert.notEqual(view.recipient.id, 70 + index));
+});
+
+test('static files send security headers, cache validators and 304', async () => {
+  const home = await fetch(`${base}/`);
+  assert.equal(home.status, 200);
+  const csp = home.headers.get('content-security-policy');
+  assert.match(csp, /script-src 'self' https:\/\/telegram\.org/);
+  assert.match(csp, /style-src 'self' 'unsafe-inline'/);
+  assert.equal(home.headers.get('referrer-policy'), 'no-referrer');
+  assert.equal(home.headers.get('x-content-type-options'), 'nosniff');
+
+  const script = await fetch(`${base}/app.js`);
+  assert.equal(script.status, 200);
+  const etag = script.headers.get('etag');
+  assert.ok(etag, 'static assets carry an ETag');
+  assert.ok(script.headers.get('last-modified'));
+  const cached = await fetch(`${base}/app.js`, { headers: { 'if-none-match': etag } });
+  assert.equal(cached.status, 304);
+  const byDate = await fetch(`${base}/app.js`, { headers: { 'if-modified-since': script.headers.get('last-modified') } });
+  assert.equal(byDate.status, 304);
+  assert.equal((await fetch(`${base}/../server/index.mjs`)).status, 404);
+});
+
+test('mutating API requests are rate limited with Retry-After', async () => {
+  // Read requests stay unlimited, so a monitoring loop is never blocked.
+  for (let i = 0; i < 70; i += 1) {
+    const [status] = await api('/groups', 90);
+    assert.equal(status, 200);
+  }
+  let limited = null;
+  for (let i = 0; i < 70; i += 1) {
+    const [status, body, response] = await api('/groups', 90, 'POST', { name: `Игра ${i}` });
+    if (status === 429) { limited = { body, response }; break; }
+    assert.equal(status, 200);
+  }
+  assert.ok(limited, 'the 61st mutation is rejected');
+  assert.equal(limited.response.headers.get('retry-after'), '60');
+  assert.match(limited.body.error, /Слишком много запросов/);
 });

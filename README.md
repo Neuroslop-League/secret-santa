@@ -23,11 +23,14 @@ Telegram ── t.me/<бот>?startapp=… ──▶ мини-приложени
 | Путь | Назначение |
 |------|------------|
 | `server/index.mjs` | HTTP-сервер, Telegram Web App авторизация, API, бот (long polling) |
+| `server/domain.mjs` | Правила игры: состав, жеребьёвка, исключения, дедлайны |
 | `server/commands.mjs` | Slash-команды бота — тот же сценарий игры, что в приложении |
-| `server/db.mjs` | Схема и подключение к SQLite |
+| `server/reminders.mjs` | Таймер напоминаний о дедлайне |
+| `server/db.mjs` | Схема, миграции и подключение к SQLite |
 | `public/` | Мини-приложение (HTML/CSS/JS, без сборки) |
 | `tests/backend.test.mjs` | Интеграционные тесты API на `node:test` |
 | `tests/commands.test.mjs` | Тесты команд бота на `node:test` |
+| `tests/domain.test.mjs` | Тесты правил игры, миграций и напоминаний |
 | `deploy/install.sh` | Установщик: пользователь, каталоги, systemd, nginx, TLS, таймеры |
 | `deploy/nginx/` | Шаблоны nginx: HTTP-only, HTTPS, ACME companion |
 | `deploy/systemd/` | Юниты службы, автообновления и резервного копирования |
@@ -70,7 +73,7 @@ sudo ./deploy/install.sh \
 | [docs/CONFIGURATION.md](docs/CONFIGURATION.md) | Все переменные окружения и флаги установщика |
 | [docs/BOT-COMMANDS.md](docs/BOT-COMMANDS.md) | Команды бота: весь сценарий в чате |
 | [docs/API.md](docs/API.md) | HTTP API мини-приложения |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Как устроено приложение и БД |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Как устроено приложение, БД и миграции |
 | [docs/SECURITY.md](docs/SECURITY.md) | Модель угроз, секреты, что делать при утечке |
 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Частые проблемы и их решения |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Локальный запуск, тесты, стиль кода |
@@ -105,8 +108,11 @@ docker compose logs -f
 ```
 /new — создать игру          /invite — ссылка-приглашение
 /games — мои игры            /draw — провести жеребьёвку
-/join <ссылка> — войти       /who — кому я дарю
-/game, /open — текущая игра  /wish, /name — пожелание и имя
+/join <ссылка> — войти       /redraw — перемешать заново
+/game, /open — текущая игра  /who — кому я дарю
+/wish, /name — пожелание и имя
+/budget, /deadline, /remind — бюджет, дедлайн, напоминания
+/exclude, /kick, /leave — ограничения пар, исключение, выход
 /help — вся справка
 ```
 
@@ -114,10 +120,12 @@ docker compose logs -f
 
 ## Локальная разработка
 
-Нужен Node.js 24. Тесты: `node --test tests/*.test.mjs`. См.
+Нужен Node.js 24 (`nvm use` берёт версию из `.nvmrc`). Тесты: `npm test`, запуск: `npm start`.
+См.
 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
 ## Лицензия
 
-Репозиторий пока без файла лицензии; уточните условия у владельца перед
-публичным развёртыванием.
+Проект распространяется под лицензией [MIT](LICENSE).
+
+© 2026 Neuroslop-League

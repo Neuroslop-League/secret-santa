@@ -43,17 +43,52 @@
 | `handleUpdate()` | разбор update, анти-флуд, вызов команд |
 | `error(status,msg)` | создание ошибки с HTTP-статусом |
 
+### `server/domain.mjs`
+
+Единственная реализация правил игры; и API, и команды — тонкие адаптеры над
+ней, поэтому «одно действие — одно поведение» выполняется буквально.
+
+| Возможность | Ключевые функции |
+|-------------|------------------|
+| состав | `createGame`, `joinByToken`, `leave`, `kick`, `resolveMember` |
+| профиль | `updateProfile` (имя, пожелание) |
+| настройки | `updateDetails` (название, бюджет, дедлайн), `parseDeadline`, `formatDeadline` |
+| жеребьёвка | `draw`, `redraw`, `shuffledCycle`, `hamiltonianCycle`, `excludedPairs` |
+| ограничения | `addExclusion`, `removeExclusion`, `exclusionNames` |
+| напоминания | `pendingReminders`, `markReminder`, `runReminders` |
+
+Жеребьёвка ищет один цикл через всех участников: сначала случайные перестановки
+(`crypto.randomInt`, до 2000 попыток), затем детерминированный поиск
+гамильтонова цикла по разрешённым рёбрам. Если решения нет — `409` и игра
+не меняется (транзакция не начинается). Все записи идут в `BEGIN IMMEDIATE`.
+
 ### `server/commands.mjs`
 
 Регистрирует команды бота и повторяет сценарии приложения: `/new`, `/games`,
-`/join`, `/game`, `/open`, `/invite`, `/wish`, `/name`, `/draw`, `/who`,
+`/join`, `/game`, `/open`, `/invite`, `/wish`, `/name`, `/leave`, `/who`,
+`/budget`, `/deadline`, `/remind`, `/exclude`, `/kick`, `/draw`, `/redraw`,
 `/cancel`, `/help` (подробно — [BOT-COMMANDS.md](BOT-COMMANDS.md)).
 
-- Состояние диалога (выбранная игра, ожидание текста) — в `Map` в памяти
-  процесса; игровые данные — в SQLite.
-- Жеребьёвка использует тот же алгоритм и транзакцию `BEGIN IMMEDIATE`, что и
-  API, поэтому смешанные сценарии (чат + приложение) безопасны.
-- Все ответы экранируют HTML; длина ограничена лимитом сообщения Telegram.
+- Состояние диалога (выбранная игра, ожидание текста, подтверждение) — в `Map`
+  в памяти процесса; игровые данные — в SQLite.
+- Сложные действия (выход, повторная жеребьёвка) подтверждаются inline-кнопками.
+- Все ответы проходят через `escapeHtml`; длина ограничена лимитом сообщения.
+
+### `server/reminders.mjs`
+
+`setInterval`-цикл (по умолчанию раз в минуту), который вызывает
+`domain.runReminders`. Отметки об отправке лежат в таблице `reminders`, поэтому
+напоминания не повторяются после перезапуска и не дублируются при нескольких
+проверках. Для уже проведённых игр цикл ничего не делает.
+
+### Модель надёжности
+
+- **Graceful shutdown:** `SIGTERM`/`SIGINT` останавливают polling (abort
+  текущего long poll), закрывают HTTP-сервер и `db.close()`; через 8 секунд —
+  принудительный выход.
+- **Алерты:** ошибки `500` и сбои уведомлений о жеребьёвке уходят в
+  `TELEGRAM_ADMIN_CHAT_ID` с антифлудом (не чаще раза в минуту на тему).
+  Токен и initData в сообщениях не фигурируют.
 
 ### `server/db.mjs`
 
@@ -78,7 +113,12 @@
 ### Хранилище
 
 SQLite через встроенный `node:sqlite` (`DatabaseSync`) — без npm-зависимостей.
-Режим WAL, `foreign_keys=ON`.
+Режим WAL, `foreign_keys=ON`. Индексы: `members(user_id)`, `groups(owner_id)`,
+`exclusions(group_id)`.
+
+Таблица `exclusions` хранит взаимную пару один раз (`user_id < excluded_user_id`),
+таблица `reminders` — факты отправки напоминаний по ключу
+`(group_id, user_id, kind)`. Обе создаются через `CREATE TABLE IF NOT EXISTS`.
 
 ```sql
 CREATE TABLE users(
@@ -105,6 +145,16 @@ CREATE TABLE members(
 
 `invite_token` — 24 случайных байта в base64url. `recipient_id` заполняется
 только при жеребьёвке.
+
+## Миграции
+
+Схема применяется при каждом старте: `CREATE TABLE IF NOT EXISTS` и
+`CREATE INDEX IF NOT EXISTS`, затем `migrate()` добавляет недостающие колонки
+(`groups.budget`, `groups.deadline_at`, `groups.drawn_at`) через
+`ALTER TABLE ... ADD COLUMN`. Это идемпотентно и не теряет данные: старая база
+открывается и продолжает работать без ручных шагов. Тест
+`«an existing database is migrated in place without losing data»` собирает базу
+первой версии и проверяет результат.
 
 ## Ключевые решения
 

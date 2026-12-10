@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tests (Node 24)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      # No npm dependencies: the project only uses the Node.js standard library.
+      - run: node --version
+      - run: npm test
+      - run: npm run check
+
+  docker:
+    name: Docker build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t secret-santa:ci .
+      - name: Smoke test the image
+        run: |
+          docker run -d --name santa-smoke -p 3000:3000 \
+            -e BOT_TOKEN=1:TEST -e BOT_USERNAME=test_bot \
+            -e APP_URL=http://127.0.0.1:3000 -e BOT_POLLING=false \
+            -e DATABASE_PATH=/data/santa.sqlite secret-santa:ci
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:3000/healthz; then exit 0; fi
+            sleep 1
+          done
+          docker logs santa-smoke
+          exit 1
+      - name: Stop container
+        if: always()
+        run: docker rm -f santa-smoke || true
