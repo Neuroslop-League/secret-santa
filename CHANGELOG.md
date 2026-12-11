@@ -1,14 +1,12 @@
 # Changelog
 
-## Unreleased
+## [1.4.0] — 2026-12-11
 
 - Кнопочное меню бота и закрытая админ-панель с systemd-триггером обновления.
 
 Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/), версии —
 [SemVer](https://semver.org/lang/ru/). Правила версионирования и релизов —
 [docs/VERSIONING.md](docs/VERSIONING.md).
-
-## [Unreleased]
 
 ### Added
 
