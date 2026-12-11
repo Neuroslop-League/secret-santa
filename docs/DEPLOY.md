@@ -35,6 +35,35 @@ HTTPS-адрес, поэтому сначала нужно развернуть 
 
 ## 2. Клонирование
 
+Самый короткий путь — один скрипт из корня репозитория. Он скачает код сам,
+спросит домен, токен и username и вызовет `deploy/install.sh`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Neuroslop-League/secret-santa/main/install.sh \
+  | sudo bash -s -- --domain santa.example.com --bot-username my_santa_bot
+```
+
+Тот же скрипт работает и из клона:
+
+```bash
+git clone https://github.com/Neuroslop-League/secret-santa.git
+cd secret-santa
+sudo ./install.sh --domain santa.example.com --bot-username my_santa_bot
+```
+
+`install.sh` — обёртка: он ставит `git`/`curl`, кладёт токен в
+`/etc/secret-santa/bot-token` (а не в аргументы командной строки, где его видно
+в `ps`), передаёт остальные флаги в `deploy/install.sh` и печатает чек-лист для
+BotFather. Токен можно передать через `BOT_TOKEN`, чтобы он не попал даже в
+историю shell:
+
+```bash
+BOT_TOKEN='123456789:AAH…' sudo -E ./install.sh --domain santa.io --bot-username santa_bot -y
+```
+
+Дальше описан ручной путь — он нужен, если вы хотите контролировать каждый шаг
+или ставить из архива без сети.
+
 ```bash
 git clone https://github.com/Neuroslop-League/secret-santa.git
 cd secret-santa
