@@ -610,10 +610,17 @@ async function poll() {
       if (!polling || e.name === 'AbortError') break;
       health.bot = 'error';
       health.botError = e.message;
-      // 401 means the token is wrong or was revoked: no amount of retrying
-      // fixes that, and the operator needs to be told once, clearly.
-      if (/401|Unauthorized/i.test(e.message)) {
-        console.error('Токен бота отклонён Telegram (401 Unauthorized). Проверьте токен в /etc/secret-santa/bot-token и в /etc/secret-santa/secret-santa.env, затем: systemctl restart secret-santa');
+      // Telegram answers 404 Not Found for a token that does not exist and
+      // 401 Unauthorized for a revoked one. Neither is fixed by retrying, so
+      // both are reported once, with the exact command that replaces the token.
+      if (/\b(401|404)\b|Unauthorized|Not Found/i.test(e.message)) {
+        health.botError =
+          'Telegram не принимает токен (404/401). Возьмите актуальный у @BotFather: ' +
+          '/mybots → API Token, затем: sudo secret-santa-token';
+        console.error(health.botError);
+      } else if (/fetch failed|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONN/i.test(e.message)) {
+        health.botError = 'Нет связи с api.telegram.org: ' + e.message;
+        console.error(health.botError);
       } else {
         console.error('Telegram polling:', e.message);
       }
