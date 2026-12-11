@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDatabase } from '../server/db.mjs';
 import { createDomain } from '../server/domain.mjs';
-import { createCommands } from '../server/commands.mjs';
+import { createCommands, botCommands } from '../server/commands.mjs';
 
 // Commands are exercised without Telegram: notifications are recorded, users are
 // created directly, and the clock is real.
@@ -246,6 +246,19 @@ test('/language switches one user without touching anybody else', () => {
   // Back to Russian, now through the argument form.
   assert.match(say(erin, '/language ru').text, /Русский/);
   assert.equal(q('SELECT language FROM users WHERE id=?', erin.id).language, 'ru');
+  // The picker advertises /ru and /en, so the shortcuts must work too.
+  assert.match(say(erin, '/en').text, /English/);
+  assert.equal(q('SELECT language FROM users WHERE id=?', erin.id).language, 'en');
+  assert.match(say(erin, '/ru').text, /Русский/);
+  assert.equal(q('SELECT language FROM users WHERE id=?', erin.id).language, 'ru');
+});
+
+test('the command menu lists /language in both locales', () => {
+  for (const locale of ['ru', 'en']) {
+    const entry = botCommands(locale).find(command => command.command === 'language');
+    assert.ok(entry, `missing /language in the ${locale} menu`);
+    assert.ok(entry.description, `empty /language description in ${locale}`);
+  }
 });
 
 test('an English user gets English replies and English notifications', () => {

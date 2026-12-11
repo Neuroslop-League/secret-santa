@@ -16,7 +16,7 @@ const MAX_MESSAGE = 3900;
 // The command list Telegram shows in its menu. Descriptions are localised per
 // language, so register the one that matches the interface language.
 const COMMAND_IDS = ['new', 'games', 'game', 'open', 'join', 'invite', 'wish', 'name', 'budget',
-  'deadline', 'draw', 'redraw', 'who', 'leave', 'kick', 'exclude', 'remind', 'cancel', 'help'];
+  'deadline', 'draw', 'redraw', 'who', 'leave', 'kick', 'exclude', 'remind', 'language', 'cancel', 'help'];
 
 // Menu descriptions for one language: [{command, description}].
 export function botCommands(locale) {
@@ -647,7 +647,13 @@ export function createCommands({ domain, botUsername, notify = () => Promise.res
     }
 
     const [head, ...rest] = trimmed.slice(1).split(/\s+/);
-    const [command] = head.split('@');
+    let [command] = head.split('@');
+    // The language picker advertises "/ru · /en"; accept them as shortcuts for
+    // "/language ru" and "/language en".
+    if (LOCALES.includes(command)) {
+      rest.unshift(command);
+      command = 'language';
+    }
     if (!ALWAYS_ALLOWED.has(command)) clearState(user.id, 'awaiting');
     const handler = handlers[command];
     if (!handler) return { text: tr(user.id)('bot.unknownCommand', { command }) };
