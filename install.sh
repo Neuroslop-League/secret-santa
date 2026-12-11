@@ -36,6 +36,7 @@ ARGS=()
 log()  { printf '%s\n' "$*"; }
 warn() { printf '\033[33m%s\033[0m\n' "$*" >&2; }
 die()  { printf '\033[31mОшибка: %s\033[0m\n' "$*" >&2; exit 1; }
+say()  { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
 
 usage() {
   cat <<'USAGE'
@@ -112,7 +113,13 @@ ask() {
   if [ -n "$secret" ]; then
     printf '%s' "$prompt" >&2
     IFS= read -rs value < "$TTY_IN" || value=''
-    printf '\n' >&2
+    # With the echo off nothing appears while typing, so an empty line looks
+    # like a frozen script. Show how much was accepted, never the value itself.
+    if [ -n "$value" ]; then
+      printf '\n  (принято, символов: %s)\n' "${#value}" >&2
+    else
+      printf '\n  (пусто)\n' >&2
+    fi
   else
     printf '%s' "$prompt" >&2
     IFS= read -r value < "$TTY_IN" || value=''
@@ -137,14 +144,26 @@ ask_until() {
   printf '%s' "$value"
 }
 
+# One question at a time, each announced, so a prompt is never answered by
+# reflex. The token comes last and is read without echo.
+say 'Вопросы'
 if [ -z "$DOMAIN" ]; then
-  DOMAIN=$(ask_until 'Домен (например santa.example.com): ')
+  log '1 из 3 — домен, на котором откроется мини-приложение.'
+  DOMAIN=$(ask_until '  Домен (например santa.example.com): ')
 fi
 if [ -z "$BOT_USERNAME" ]; then
-  BOT_USERNAME=$(ask_until 'Username бота без @: ')
+  log '2 из 3 — username бота (без @), его выдаёт @BotFather.'
+  BOT_USERNAME=$(ask_until '  Username бота без @: ')
 fi
 if [ -z "$BOT_TOKEN" ]; then
-  BOT_TOKEN=$(ask_until 'Токен бота от @BotFather (ввод не отображается): ' secret)
+  log '3 из 3 — токен бота. Это не пароль от сервера: строка вида 123456789:AA...'
+  log '  Ввод не отображается — символы не появятся, это нормально. Вставьте и нажмите Enter.'
+  BOT_TOKEN=$(ask_until '  Токен бота от @BotFather: ' secret)
+  # Catch a token that is obviously not a token before the installer gets going.
+  case $BOT_TOKEN in
+    *:*-*) ;;
+    *) warn 'Это не похоже на токен бота (ожидается «123456789:AA...»). Продолжаю, но Telegram может его отклонить.' ;;
+  esac
 fi
 if [ -z "$ACME_EMAIL" ]; then
   # Необязательно: пустой ответ — нормально.
@@ -168,7 +187,6 @@ arg_has --email || { [ -z "$ACME_EMAIL" ] || ARGS+=(--email "$ACME_EMAIL"); }
 [ -n "$BOT_TOKEN" ]    || die "Нет токена бота: --bot-token, BOT_TOKEN в env или файл $TOKEN_FILE"
 
 # --- Зависимости для самого установщика --------------------------------------
-say() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
 
 say 'Подготовка'
 if ! command -v git >/dev/null || ! command -v curl >/dev/null; then

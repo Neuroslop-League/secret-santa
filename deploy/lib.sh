@@ -316,3 +316,25 @@ open_firewall_ports() {
   log 'UFW: порты 80 и 443 открыты.'
   return 0
 }
+
+# telegram_token_state TOKEN — prints ok, unauthorized, network or invalid.
+# A wrong token used to surface only as a silent bot: the site came up, the
+# unit stayed green, and nothing answered in Telegram.
+telegram_token_state() {
+  local token=$1 out code
+  case $token in
+    *:*) ;;
+    *) printf 'invalid'; return 0 ;;
+  esac
+  # One request, no -f: the HTTP status distinguishes a rejected token from a
+  # dead network, and the body is not needed.
+  out=$(curl -sS --max-time 15 -w 'HTTPSTATUS:%{http_code}' \
+    "https://api.telegram.org/bot$token/getMe" 2>&1) || true
+  code=${out##*HTTPSTATUS:}
+  case $code in
+    200) printf 'ok' ;;
+    401|404) printf 'unauthorized' ;;
+    *[!0-9]*) printf 'network' ;;
+    *) printf 'network' ;;
+  esac
+}
