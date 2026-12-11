@@ -341,5 +341,24 @@ else
 fi
 rm -rf "$tmp_tok"
 
+step 'token command without install'
+# The command must run before it is installed: users hit "command not found" on a
+# VPS where the installer had not finished.
+if grep -q 'raw.githubusercontent.com/Neuroslop-League/secret-santa/main/deploy/lib.sh' scripts/secret-santa-token.sh; then
+  ok 'token command fetches lib.sh when it is not installed'
+else
+  bad 'token command needs an installed lib.sh'
+fi
+if grep -q 'Нет \$STATE_FILE' scripts/secret-santa-token.sh; then
+  ok 'token command survives a missing install.conf'
+else
+  bad 'token command dies without install.conf'
+fi
+if bash -n scripts/secret-santa-token.sh; then
+  ok 'token command parses'
+else
+  bad 'token command has a syntax error'
+fi
+
 if [ "$fail" -eq 0 ]; then printf '\nAll deployment checks passed.\n'; else printf '\nSome checks failed.\n'; fi
 exit "$fail"

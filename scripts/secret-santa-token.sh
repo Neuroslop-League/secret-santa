@@ -13,7 +13,7 @@
 
 set -Eeuo pipefail
 
-BIN_DIR=$(cd -- "$(dirname -- "$0")" && pwd)
+BIN_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")" && pwd)
 LIB=${SANTA_LIB:-/usr/local/lib/secret-santa/lib.sh}
 if [ ! -f "$LIB" ]; then
   # Running straight from a Git checkout: use the adjacent sources.
@@ -21,6 +21,22 @@ if [ ! -f "$LIB" ]; then
     [ -f "$candidate" ] && { LIB=$candidate; break; }
   done
 fi
+self_url=https://raw.githubusercontent.com/Neuroslop-League/secret-santa/main/deploy/lib.sh
+if [ ! -f "$LIB" ] && command -v curl >/dev/null 2>&1; then
+  # The command can be run before it is installed, straight from a fresh VPS:
+  #   curl -fsSL .../scripts/secret-santa-token.sh | sudo bash
+  # In that case there is no checkout to borrow lib.sh from, so fetch it.
+  LIB=$(mktemp)
+  if ! curl -fsSL --max-time 20 "$self_url" -o "$LIB" 2>/dev/null; then
+    printf '%s\n' \
+      'Ошибка: не найден /usr/local/lib/secret-santa/lib.sh и не удалось скачать его с GitHub.' \
+      "Проверьте интернет или задайте SANTA_LIB=<путь к deploy/lib.sh>." >&2
+    exit 1
+  fi
+  FETCHED_LIB=$LIB
+  trap 'rm -f "${FETCHED_LIB:-}"' EXIT
+fi
+[ -f "$LIB" ] || { printf '\033[31mОшибка: не найден lib.sh (%s).\033[0m\n' "$LIB" >&2; exit 1; }
 # shellcheck source=deploy/lib.sh
 . "$LIB"
 
@@ -34,6 +50,10 @@ Secret Santa — смена токена бота.
   sudo secret-santa-token --check         только проверить текущий токен
   sudo secret-santa-token --help
 
+Если команда ещё не установлена, её можно запустить сразу с GitHub:
+  curl -fsSL https://raw.githubusercontent.com/Neuroslop-League/secret-santa/main/scripts/secret-santa-token.sh \
+    | sudo bash
+
 Токен пишется в /etc/secret-santa/secret-santa.env (0600) и в
 /etc/secret-santa/bot-token (0600), служба перезапускается один раз.
 USAGE
@@ -46,7 +66,15 @@ esac
 [ "$(id -u)" -eq 0 ] || die 'Run as root: sudo secret-santa-token'
 
 STATE_FILE=${SANTA_STATE_FILE:-/etc/secret-santa/install.conf}
-read_state "$STATE_FILE"
+if [ -f "$STATE_FILE" ]; then
+  read_state "$STATE_FILE"
+else
+  # A VPS where the installer stopped before writing the state file: the paths
+  # below are exactly what deploy/install.sh would have recorded.
+  warn "Нет $STATE_FILE — использую стандартные пути. Возможно, установка не завершена."
+  ENV_FILE=/etc/secret-santa/secret-santa.env
+  SERVICE_NAME=secret-santa
+fi
 : "${ENV_FILE:?}" "${SERVICE_NAME:?}"
 # read_state does not carry STATE_DIR; it is where ENV_FILE already lives.
 STATE_DIR=$(dirname -- "$ENV_FILE")
