@@ -132,6 +132,7 @@ WEBROOT=/var/www/letsencrypt
 |---------|-------|
 | `secret-santa-update` | `--dry-run`, `--force`, `--help` |
 | `secret-santa-backup` | `--list` |
+| `secret-santa-token` | `--check`, `--help`; токен — аргументом или скрытым запросом |
 | `secret-santa-uninstall` | `--purge`, `--dry-run`, `--help` |
 
 ## Переменные для разработки

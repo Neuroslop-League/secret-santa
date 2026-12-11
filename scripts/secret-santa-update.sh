@@ -177,7 +177,8 @@ git checkout --quiet --detach "$target"
 install -d -m 0755 /usr/local/lib/secret-santa
 install -m 0644 -o root -g root "$APP_DIR/deploy/lib.sh" /usr/local/lib/secret-santa/lib.sh 2>/dev/null || true
 install -m 0644 -o root -g root "$APP_DIR/scripts/db-snapshot.mjs" /usr/local/lib/secret-santa/db-snapshot.mjs 2>/dev/null || true
-for helper in "$APP_DIR"/scripts/secret-santa-update.sh "$APP_DIR"/scripts/secret-santa-backup.sh; do
+for helper in "$APP_DIR"/scripts/secret-santa-update.sh "$APP_DIR"/scripts/secret-santa-backup.sh \
+              "$APP_DIR"/scripts/secret-santa-token.sh; do
   [ -f "$helper" ] || continue
   install -m 0755 -o root -g root "$helper" "/usr/local/bin/$(basename "$helper" .sh)"
 done

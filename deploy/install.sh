@@ -443,6 +443,7 @@ run install -m 0644 -o root -g root "$APP_DIR/deploy/lib.sh" /usr/local/lib/secr
 run install -m 0644 -o root -g root "$APP_DIR/scripts/db-snapshot.mjs" /usr/local/lib/secret-santa/db-snapshot.mjs
 run install -m 0755 -o root -g root "$APP_DIR/scripts/secret-santa-update.sh" "$BIN_DIR/secret-santa-update"
 run install -m 0755 -o root -g root "$APP_DIR/scripts/secret-santa-backup.sh" "$BIN_DIR/secret-santa-backup"
+run install -m 0755 -o root -g root "$APP_DIR/scripts/secret-santa-token.sh" "$BIN_DIR/secret-santa-token"
 run install -m 0755 -o root -g root "$APP_DIR/deploy/install.sh" "$BIN_DIR/secret-santa-install"
 run install -m 0755 -o root -g root "$APP_DIR/deploy/uninstall.sh" "$BIN_DIR/secret-santa-uninstall"
 if [ "$DRY_RUN" = 0 ]; then systemctl daemon-reload; fi
@@ -591,6 +592,7 @@ log '  2. Откройте бота, отправьте /start, создайте
 log ''
 log "Проверка:  curl -fsS $( [ "$TLS_MODE" = none ] && echo http || echo https )://$DOMAIN/healthz"
 log 'Журнал:    journalctl -u secret-santa -f'
+log 'Сменить токен: sudo secret-santa-token'
 log 'Обновить:  sudo secret-santa-update'
 log "Бэкапы:    $BACKUP_DIR"
 log "Настройки: $STATE_FILE"
