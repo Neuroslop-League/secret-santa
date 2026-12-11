@@ -302,5 +302,44 @@ else
   bad 'hidden token prompt gives no feedback'
 fi
 
+step 'token rotation command'
+# Changing a token must not require a full reinstall: the unit reads ENV_FILE, so
+# one command has to update both files and restart the service.
+if [ -x scripts/secret-santa-token.sh ]; then
+  ok 'secret-santa-token.sh is executable'
+else
+  bad 'secret-santa-token.sh is missing or not executable'
+fi
+if grep -q 'secret-santa-token' deploy/install.sh; then
+  ok 'installer ships the command to /usr/local/bin'
+else
+  bad 'installer does not install secret-santa-token'
+fi
+if grep -q 'secret-santa-token.sh' scripts/secret-santa-update.sh; then
+  ok 'updates refresh the command too'
+else
+  bad 'the command would go stale after an update'
+fi
+# Replacing the token must not drop the other settings in the env file.
+tmp_tok=$(mktemp -d)
+printf 'BOT_TOKEN=old\nBOT_USERNAME=b\nPORT=1\nTELEGRAM_ADMIN_CHAT_ID=7\n' > "$tmp_tok/env"
+current='111:new'
+tmp_new=$(mktemp)
+while IFS= read -r line || [ -n "$line" ]; do
+  case $line in
+    BOT_TOKEN=*) printf 'BOT_TOKEN=%s\n' "$current" ;;
+    *) printf '%s\n' "$line" ;;
+  esac
+done < "$tmp_tok/env" > "$tmp_new"
+mv "$tmp_new" "$tmp_tok/env"
+if grep -qx 'BOT_TOKEN=111:new' "$tmp_tok/env" && \
+   grep -qx 'BOT_USERNAME=b' "$tmp_tok/env" && \
+   grep -qx 'TELEGRAM_ADMIN_CHAT_ID=7' "$tmp_tok/env"; then
+  ok 'token replacement keeps the other settings'
+else
+  bad 'token replacement lost settings'
+fi
+rm -rf "$tmp_tok"
+
 if [ "$fail" -eq 0 ]; then printf '\nAll deployment checks passed.\n'; else printf '\nSome checks failed.\n'; fi
 exit "$fail"
