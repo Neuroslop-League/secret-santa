@@ -93,8 +93,23 @@ if ! git diff --quiet || ! git diff --cached --quiet; then
   die "Local modifications in $APP_DIR. Inspect: git -C $APP_DIR status"
 fi
 # Node.js 24 is required by node:sqlite; a downgraded runtime must not be deployed.
-node_major=$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)
-[ "$node_major" -ge 24 ] || die "Node.js 24+ required, found $(node --version 2>/dev/null || echo 'none')."
+# The timer runs with systemd's PATH, which on Debian 12 resolves to Node 20
+# (/usr/bin/node) — that runtime has no node:sqlite. Prefer the interpreter the
+# installed unit already points at, then PATH, and only accept Node 24+.
+node_of() { "$1" -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0; }
+NODE_BIN=
+unit=/etc/systemd/system/"$SERVICE_NAME".service
+if [ -f "$unit" ]; then
+  unit_node=$(sed -n 's/^ExecStart=\([^ ]*\) .*/\1/p' "$unit" | head -1)
+  if [ -n "$unit_node" ] && [ -x "$unit_node" ] && [ "$(node_of "$unit_node")" -ge 24 ]; then
+    NODE_BIN=$unit_node
+  fi
+fi
+if [ -z "$NODE_BIN" ] && command -v node >/dev/null 2>&1 && [ "$(node_of node)" -ge 24 ]; then
+  NODE_BIN=$(command -v node)
+fi
+[ -n "$NODE_BIN" ] || die "Node.js 24+ required, found $(node --version 2>/dev/null || echo 'none'). Install it and re-run."
+NODE_BIN=$(readlink -f "$NODE_BIN" 2>/dev/null || printf '%s' "$NODE_BIN")
 
 restart_and_verify() {
   # 9>&- keeps the lock file descriptor out of the restarted service, so a
@@ -175,6 +190,7 @@ sed -i \
   -e "s#^EnvironmentFile=.*#EnvironmentFile=$ENV_FILE#" \
   -e "s#^ReadWritePaths=.*#ReadWritePaths=$DATA_DIR#" \
   -e "s#^WorkingDirectory=.*#WorkingDirectory=$APP_DIR#" \
+  -e "s#^ExecStart=.*#ExecStart=$NODE_BIN server/index.mjs#" \
   /etc/systemd/system/"$SERVICE_NAME".service
 systemctl daemon-reload
 
