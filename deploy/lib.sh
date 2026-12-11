@@ -271,3 +271,48 @@ write_state_file() {
   chmod 0600 "$STATE_FILE"
   chown root:root "$STATE_FILE"
 }
+
+# pick_free_port — prints a TCP port nothing is listening on, preferring a
+# random one in the ephemeral range so two installs do not fight over 3000.
+# A random port also keeps the loopback-only service out of port scanners.
+pick_free_port() {
+  local candidate tries=0
+  while [ "$tries" -lt 40 ]; do
+    # $RANDOM is 15 bits; combine two draws for the 20000-30000 window.
+    candidate=$(( (RANDOM * 32768 + RANDOM) % 10001 + 20000 ))
+    if port_is_free "$candidate"; then
+      printf '%s' "$candidate"
+      return 0
+    fi
+    tries=$((tries + 1))
+  done
+  return 1
+}
+
+# port_is_free PORT — true when nothing holds the port on loopback.
+port_is_free() {
+  local port=$1
+  if command -v ss >/dev/null 2>&1; then
+    [ -z "$(ss -Hltn "sport = :$port" 2>/dev/null)" ]
+    return
+  fi
+  if command -v netstat >/dev/null 2>&1; then
+    ! netstat -ltn 2>/dev/null | grep -qE "[:.]$port[[:space:]]"
+    return
+  fi
+  # No way to probe: let the service fail loudly instead of guessing.
+  return 0
+}
+
+# open_firewall_ports — allow 80/443 through ufw when it is the active firewall.
+# The app itself only listens on loopback, so no application port is exposed.
+open_firewall_ports() {
+  command -v ufw >/dev/null 2>&1 || return 0
+  if ! ufw status 2>/dev/null | grep -q '^Status: active'; then
+    return 0
+  fi
+  ufw allow 80/tcp >/dev/null 2>&1 || true
+  ufw allow 443/tcp >/dev/null 2>&1 || true
+  log 'UFW: порты 80 и 443 открыты.'
+  return 0
+}

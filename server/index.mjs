@@ -477,7 +477,10 @@ const server = createServer(async (req, res) => {
   }
 });
 
-server.listen(Number(process.env.PORT || 3000), '0.0.0.0', () => console.log(translate('en', 'server.starting')));
+// The app sits behind nginx and needs nothing but loopback. HOST=0.0.0.0 is
+// there for container images, where the proxy is on another interface.
+const host = process.env.HOST || '127.0.0.1';
+server.listen(Number(process.env.PORT || 3000), host, () => console.log(translate('en', 'server.starting')));
 
 // --- Bot --------------------------------------------------------------------
 const commands = createCommands({ domain, botUsername, notify });
