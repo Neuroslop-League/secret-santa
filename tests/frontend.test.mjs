@@ -132,9 +132,9 @@ async function runApp() {
   const root = makeElement('app');
   const notice = makeElement('notice');
   const switchButton = (lang) => ({ dataset: { lang }, setAttribute() {}, });
-  for (const id of ['settings-open', 'brand-title', 'brand-tagline', 'footer-text']) elements.set(id, makeElement(id));
+  for (const id of ['settings-open', 'brand-title', 'brand-tagline', 'footer-text', 'nav-games', 'nav-settings', 'nav-badge']) elements.set(id, makeElement(id));
   const document = {
-    title: '', documentElement: { lang: '' },
+    title: '', documentElement: { lang: '', dataset: {} }, querySelector: () => null,
     getElementById: id => (id === 'app' ? root : id === 'notice' ? notice : (elements.get(id) ?? null)),
     querySelectorAll: () => [switchButton('ru'), switchButton('en')],
     addEventListener() {},
@@ -172,7 +172,7 @@ async function runApp() {
       }
       return { ok: false, json: async () => ({ error: 'Nope' }) };
     },
-    setTimeout, clearTimeout, Promise, Date, Math, String, Number, Object, Array, JSON, Error, RegExp,
+    setTimeout, clearTimeout, setInterval: () => 1, clearInterval: () => {}, Promise, Date, Math, String, Number, Object, Array, JSON, Error, RegExp,
   };
   sandbox.window.window = sandbox.window;
   sandbox.window.document = document;
@@ -234,4 +234,94 @@ test('settings preserves a new game name', async () => {
   scene.elements.get('settings-open').listeners.click();
   await scene.elements.get('settings-back').handler();
   assert.equal(name.value, 'Winter friends');
+});
+
+test('theme defaults to dark and can be saved and changed', async () => {
+  const scene = await runApp();
+  assert.equal(scene.document.documentElement.dataset.theme, 'dark');
+  vm.runInContext("setTheme('light')", scene.context);
+  assert.equal(scene.document.documentElement.dataset.theme, 'light');
+  assert.equal(scene.storage.get('santa-theme'), 'light');
+  vm.runInContext("setTheme('dark')", scene.context);
+  assert.equal(scene.document.documentElement.dataset.theme, 'dark');
+});
+
+test('five tree levels have distinct seasonal decorations', async () => {
+  const source = await readFile(new URL('../public/activities.js', import.meta.url), 'utf8');
+  const context = vm.createContext({});
+  vm.runInContext(source, context);
+  const trees = [1,2,3,4,5].map(level => vm.runInContext(`renderTree(${level})`,context));
+  assert.equal(new Set(trees).size, 5);
+  assert.doesNotMatch(trees[1], /#a52433/);
+  assert.match(trees[2], /#a52433/);
+  assert.match(trees[4], /#e4ba5d/);
+});
+
+test('zero pending badge is hidden and nonzero badge is labelled', async () => {
+  const scene = await runApp();
+  const zero = vm.runInContext('pendingBadge(0, 4)', scene.context);
+  const one = vm.runInContext('pendingBadge(1, 4)', scene.context);
+  assert.match(zero, /\shidden\s/);
+  assert.doesNotMatch(one, /\shidden\s/);
+  assert.match(one, /aria-label=/);
+  const css = await readFile(new URL('../public/style.css', import.meta.url), 'utf8');
+  assert.match(css, /\.pending-badge\[hidden\]\s*\{\s*display\s*:\s*none/);
+});
+
+
+test('mobile games navigation respects the current group across settings', async () => {
+  const scene = await runApp();
+  vm.runInContext("me = {id: 1}; currentGroupId = 42; settingsVisible = false; onActivities = false; globalThis.openActivities = async id => { globalThis.openedGroup = id; };", scene.context);
+  scene.elements.get('nav-games').listeners.click();
+  assert.equal(scene.sandbox.openedGroup, 42);
+  vm.runInContext("settingsVisible = true; onActivities = true;", scene.context);
+  scene.sandbox.openedGroup = null;
+  scene.elements.get('nav-games').listeners.click();
+  assert.equal(scene.sandbox.openedGroup, 42);
+  vm.runInContext("currentGroupId = null; chooseActivityGroup = async () => { globalThis.openedChoice = true; };", scene.context);
+  scene.elements.get('nav-games').listeners.click();
+  assert.equal(scene.sandbox.openedChoice, true);
+});
+
+test('desktop settings hover and mobile mini-games layout have dedicated styles', async () => {
+  const css = await readFile(new URL('../public/style.css', import.meta.url), 'utf8');
+  assert.match(css, /\.settings-link:hover\s*\{/);
+  assert.match(css, /@media\(max-width:680px\)\s*\{\s*\.activities-promo\s*\{display:none/);
+  assert.match(css, /winter-forest\.png/);
+});
+
+test('mobile return from settings restores the mini-game draft', async () => {
+  const scene = await runApp();
+  vm.runInContext(`me = {id: 1}; currentGroupId = 42; onActivities = true; currentScreen = async () => { settingsVisible = false; globalThis.returnedToActivities = true; }; globalThis.saveActivityDrafts = () => ['draft']; globalThis.restoreActivityDrafts = value => { globalThis.restoredDraft = value[0]; };`, scene.context);
+  scene.elements.get('nav-settings').listeners.click();
+  scene.elements.get('nav-games').listeners.click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(scene.sandbox.returnedToActivities, true);
+  assert.equal(scene.sandbox.restoredDraft, 'draft');
+});
+
+test('group profile draft stays scoped to the group', async () => {
+  const scene = await runApp();
+  const name = {value: 'New name'}, wish = {value: 'New wish'};
+  scene.elements.set('profile-name', name); scene.elements.set('profile-wish', wish);
+  vm.runInContext('currentGroupId = 42; captureGroupDraft()', scene.context);
+  name.value = 'old'; wish.value = 'old';
+  vm.runInContext('restoreGroupDraft(43)', scene.context);
+  assert.equal(name.value, 'old');
+  vm.runInContext('restoreGroupDraft(42)', scene.context);
+  assert.equal(name.value, 'New name'); assert.equal(wish.value, 'New wish');
+});
+
+test('group profile survives settings then games and return to the group', async () => {
+  const scene = await runApp();
+  const name={value:'Fresh name'}, wish={value:'Fresh wish'};
+  scene.elements.set('profile-name',name); scene.elements.set('profile-wish',wish);
+  vm.runInContext(`me = {id: 1}; currentGroupId = 42; onActivities = false; currentScreen = async () => {}; globalThis.openActivities = async id => { globalThis.openedGroup = id; };`,scene.context);
+  scene.elements.get('nav-settings').listeners.click();
+  scene.elements.delete('profile-name'); scene.elements.delete('profile-wish');
+  scene.elements.get('nav-games').listeners.click();
+  assert.equal(scene.sandbox.openedGroup,42);
+  name.value='old'; wish.value='old'; scene.elements.set('profile-name',name); scene.elements.set('profile-wish',wish);
+  vm.runInContext('restoreGroupDraft(42)',scene.context);
+  assert.equal(name.value,'Fresh name'); assert.equal(wish.value,'Fresh wish');
 });

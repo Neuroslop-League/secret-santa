@@ -6,6 +6,8 @@
 // compares them and fails when one language drifts.
 window.SANTAI18N = {
   ru: {
+    chooseActivityGroup: 'Выберите команду для мини-игр', chooseActivityHint: 'Мини-игры и результаты доступны отдельно в каждой команде.',
+    navigation:'Основная навигация', darkTheme:'Тёмная', lightTheme:'Светлая', gamesNav:'Игры', settingsNav:'Настройки', pendingActions:'Ожидают вашего ответа: {count}',
     tauntReview: 'Разбор ответов', yourChoice: 'Ваш ответ', correctChoice: 'Правильный ответ',
     rewardsTitle: 'Как получить снежинки', rewardsHelp: 'За разгаданную загадку и победу в снежном бою — по 5 снежинок. За успешную защиту от подначивания — 3 снежинки. Если защита не удалась или от неё отказались, 3 снежинки получает отправитель. Снежинки накапливаются и помогают ёлке расти.',
     refreshActivities: 'Обновить состояние',
@@ -122,7 +124,7 @@ window.SANTAI18N = {
     drawHint: 'Когда все участники присоединятся, начните игру. После жеребьёвки добавить участников будет нельзя.',
     leaveGame: 'Покинуть игру',
     drawnNote: 'Жеребьёвка проведена. Получателя можно посмотреть на этой странице, а если что-то пошло не так — перемешать заново.',
-    shuffleAgain: '🔄 Перемешать заново',
+    shuffleAgain: 'Перемешать заново',
     you: ' · вы',
     organiser: 'организатор',
     excludeMember: 'Исключить',
@@ -151,6 +153,8 @@ window.SANTAI18N = {
     minigamesHint: 'Раунды проходят внутри этой игры и видны только её участникам.',
   },
   en: {
+    chooseActivityGroup: 'Choose a team for mini-games', chooseActivityHint: 'Mini-games and scores are separate for each team.',
+    navigation:'Main navigation', darkTheme:'Dark', lightTheme:'Light', gamesNav:'Games', settingsNav:'Settings', pendingActions:'Awaiting your response: {count}',
     tauntReview: 'Answer review', yourChoice: 'Your answer', correctChoice: 'Correct answer',
     rewardsTitle: 'How to earn snowflakes', rewardsHelp: 'Earn 5 snowflakes for solving a riddle or winning a snowball fight. A successful taunt defence earns 3. If the defence fails or is declined, the sender earns 3. Snowflakes accumulate and help your tree grow.',
     refreshActivities: 'Refresh activity',
@@ -267,7 +271,7 @@ window.SANTAI18N = {
     drawHint: 'Start the game once everyone has joined. After the draw no new members can join.',
     leaveGame: 'Leave the game',
     drawnNote: 'The draw is done. See your recipient on this page, and re-shuffle if something went wrong.',
-    shuffleAgain: '🔄 Shuffle again',
+    shuffleAgain: 'Shuffle again',
     you: ' · you',
     organiser: 'organiser',
     excludeMember: 'Remove',

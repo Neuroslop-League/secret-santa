@@ -93,3 +93,36 @@ test('680, 1939, 3 fails because Great Patriotic War began in 1941',async()=>{
  assert.deepEqual(after.results.map(r=>r.options[r.selected]),['680','1939','3']);
  h.close();
 });
+
+test('pending counters are personal, group-scoped and follow action state',async()=>{
+ const {h,a}=await setup();const domain=createDomain(h);
+ const count=(group,user)=>domain.groupView(domain.groupFor(group,user),user).activity_pending;
+ const act=(u,p)=>a.act(1,u,p);
+ assert.deepEqual(count(1,1),{riddles:0,taunts:0,fights:0,total:0});
+ act(1,{action:'riddle_create',to_id:2,question:'Вопрос?',answers:['ответ']});
+ act(1,{action:'taunt_create',to_id:2});
+ act(1,{action:'fight_create',to_id:2});
+ assert.deepEqual(count(1,1),{riddles:0,taunts:0,fights:0,total:0});
+ assert.deepEqual(count(1,2),{riddles:1,taunts:1,fights:1,total:3});
+ assert.deepEqual(count(1,3),{riddles:0,taunts:0,fights:0,total:0});
+ assert.deepEqual(count(2,4),{riddles:0,taunts:0,fights:0,total:0});
+ assert.throws(()=>domain.groupFor(2,2));
+ let state=a.view(1,2), rid=state.riddles[0].id, tid=state.taunts[0].id, fid=state.fights[0].id;
+ act(2,{action:'riddle_guess',id:rid,answer:'ошибка'});
+ assert.equal(count(1,2).riddles,1); // Attempts remain.
+ act(2,{action:'riddle_guess',id:rid,answer:'ответ'});
+ act(2,{action:'taunt_decline',id:tid});
+ assert.deepEqual(count(1,2),{riddles:0,taunts:0,fights:1,total:1});
+ act(2,{action:'fight_accept',id:fid});
+ assert.equal(count(1,1).fights,1);assert.equal(count(1,2).fights,0);
+ act(1,{action:'fight_hit',id:fid,lane:0});
+ assert.equal(count(1,1).fights,0);assert.equal(count(1,2).fights,1);
+ act(2,{action:'fight_dodge',id:fid,lane:0});
+ assert.equal(count(1,1).fights,0);assert.equal(count(1,2).fights,1);
+ for(let n=0;n<3;n++){
+   act(2,{action:'fight_hit',id:fid,lane:0});act(1,{action:'fight_dodge',id:fid,lane:1});
+   if(n<2){act(1,{action:'fight_hit',id:fid,lane:0});act(2,{action:'fight_dodge',id:fid,lane:0});}
+ }
+ assert.equal(count(1,1).total,0);assert.equal(count(1,2).total,0);
+ h.close();
+});
