@@ -29,6 +29,8 @@ BACKUP_DIR=/var/backups/secret-santa
 SERVICE_USER=secret-santa
 SERVICE_NAME=secret-santa
 APP_PORT=3000
+# Absolute path of the Node.js 24+ interpreter, pinned into the systemd unit.
+NODE_BIN=
 DOMAIN=''
 BOT_TOKEN=''
 BOT_USERNAME=''
@@ -257,8 +259,16 @@ install_node() {
   mv "$tmp/node-v24."* /usr/local/lib/nodejs/
   trap - EXIT
   rm -rf "$tmp"
+  # /usr/local/bin comes first in PATH, so a node binary of unknown vintage may
+  # be shadowing the one just installed. Replace it with the verified symlink;
+  # anything not named node/npm is left alone.
+  for shadow in /usr/local/bin/node /usr/local/bin/npm; do
+    [ -e "$shadow" ] || continue
+    [ -L "$shadow" ] || log "Внимание: $shadow — обычный файл, он перекрывает установленный Node.js. Удалите его и запустите установку снова."
+  done
   ln -sfn /usr/local/lib/nodejs/node-v24.*/bin/node /usr/local/bin/node
   ln -sfn /usr/local/lib/nodejs/node-v24.*/bin/npm /usr/local/bin/npm
+  hash -r 2>/dev/null || true
 }
 if node_ok; then
   log "Найден $(node --version)"
@@ -268,11 +278,21 @@ else
   else
     log 'Устанавливаю Node.js 24 LTS с nodejs.org (с проверкой SHA-256)...'
     install_node
-    node_ok || die 'Node.js 24+ is still not on PATH.'
     hash -r
+    node_ok || die 'Node.js 24+ is still not on PATH.'
     log "Установлен $(node --version)"
   fi
 fi
+# systemd uses a fixed PATH that may contain an older Node.js (/usr/bin/node is
+# Node 20 on Debian 12), and /usr/local/bin can hold a stale symlink. The unit
+# therefore gets the absolute interpreter path that was just verified here.
+NODE_BIN=$(command -v node)
+[ -n "$NODE_BIN" ] || NODE_BIN=/usr/bin/node
+NODE_BIN=$(readlink -f "$NODE_BIN" 2>/dev/null || printf '%s' "$NODE_BIN")
+case $NODE_BIN in
+  /*) ;;
+  *) NODE_BIN=/usr/bin/$NODE_BIN ;;
+esac
 
 # --- 3. User, directories, code ----------------------------------------------
 say_step 'Пользователь и каталоги'
@@ -384,7 +404,9 @@ if [ "$DRY_RUN" = 0 ]; then
     -e "s#^WorkingDirectory=.*#WorkingDirectory=$APP_DIR#" \
     -e "s#^EnvironmentFile=.*#EnvironmentFile=$ENV_FILE#" \
     -e "s#^ReadWritePaths=.*#ReadWritePaths=$DATA_DIR#" \
+    -e "s#^ExecStart=.*#ExecStart=$NODE_BIN server/index.mjs#" \
     "/etc/systemd/system/$SERVICE_NAME.service"
+  log "Служба запускается через $NODE_BIN ($(node --version))"
 fi
 run install -d -m 0755 /usr/local/lib/secret-santa
 run install -m 0644 -o root -g root "$APP_DIR/deploy/lib.sh" /usr/local/lib/secret-santa/lib.sh
@@ -400,6 +422,15 @@ say_step 'Запуск службы'
 run systemctl enable --now "$SERVICE_NAME.service"
 if [ "$DRY_RUN" = 0 ]; then
   if ! wait_health "http://127.0.0.1:$APP_PORT/healthz" 40; then
+    # The most common failure is a runtime mismatch, not a network problem, so
+    # name it instead of sending the user to read 100 journal lines.
+    journal=$(journalctl -u "$SERVICE_NAME" -n 60 --no-pager 2>/dev/null || true)
+    case $journal in
+      *ERR_UNKNOWN_BUILTIN_MODULE*node:sqlite*)
+        die "Служба падает: Node.js без модуля node:sqlite (нужна версия 24+). Служба запускает $NODE_BIN, а он старой версии. Установите Node.js 24+ и запустите установку снова." ;;
+      *"EADDRINUSE"*)
+        die "Порт $APP_PORT уже занят другой службой. Освободите его или задайте --port и запустите снова." ;;
+    esac
     die "Служба не отвечает на /healthz. Смотрите: journalctl -u $SERVICE_NAME -n 100 --no-pager"
   fi
   log 'Служба запущена и отвечает на /healthz.'

@@ -208,5 +208,32 @@ else
   bad 'install.sh may still checkout over untracked files'
 fi
 
+step 'node interpreter for the unit'
+# systemd starts the service with a fixed PATH; on Debian 12 that is Node 20,
+# which has no node:sqlite and crashes on start. The installer and the updater
+# must therefore pin an absolute Node 24+ path into ExecStart.
+if grep -q 'ExecStart=\$NODE_BIN server/index.mjs' deploy/install.sh; then
+  ok 'install.sh pins the verified node into ExecStart'
+else
+  bad 'install.sh leaves ExecStart=/usr/bin/node'
+fi
+if grep -q 'ExecStart=\$NODE_BIN server/index.mjs' scripts/secret-santa-update.sh; then
+  ok 'update keeps the node path when it rewrites units'
+else
+  bad 'update would reset ExecStart to /usr/bin/node'
+fi
+# The updater must accept the interpreter from the installed unit, not only PATH.
+if sed -n '/NODE_BIN=/,/Node.js 24+ required/p' scripts/secret-santa-update.sh | grep -q 'unit_node'; then
+  ok 'update reads the interpreter from the installed unit'
+else
+  bad 'update only looks at PATH'
+fi
+# A plain file at /usr/local/bin/node shadows the installed one and is flagged.
+if grep -q '/usr/local/bin/node' deploy/install.sh; then
+  ok 'install.sh checks for a shadowing /usr/local/bin/node'
+else
+  bad 'install.sh does not check for a shadowing node binary'
+fi
+
 if [ "$fail" -eq 0 ]; then printf '\nAll deployment checks passed.\n'; else printf '\nSome checks failed.\n'; fi
 exit "$fail"
