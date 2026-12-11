@@ -87,17 +87,22 @@ X-Telegram-Init-Data: query_id=…&user=%7B…%7D&auth_date=…&hash=…
     "deadline_at": 1893456000,
     "drawn_at": null,
     "wishes_filled": 1,
+    "activity_pending": {"riddles": 0, "taunts": 0, "fights": 0, "total": 0},
     "members": [
-      {"id": 123456789, "username": "alice", "name": "Алиса", "wish": "Книга"}
+      {"id": 123456789, "username": "alice", "name": "Алиса", "wish": "Книга", "has_avatar": false}
     ],
     "exclusions": [{"user_id": 123456789, "excluded_user_id": 987654321}],
-    "recipient": null
+    "recipient": null,
+    "chat_id": null,
+    "chat_title": null,
+    "pending_invites": []
   }
 ]
 ```
 
-Новые поля (`budget`, `deadline_at`, `drawn_at`, `wishes_filled`, `exclusions`)
-дополнительные: старые клиенты их игнорируют.
+Новые поля (`budget`, `deadline_at`, `drawn_at`, `wishes_filled`, `exclusions`,
+`activity_pending`, `chat_id`, `chat_title`, `pending_invites`) дополнительные:
+старые клиенты их игнорируют.
 
 | Поле | Смысл |
 |------|-------|
@@ -105,7 +110,10 @@ X-Telegram-Init-Data: query_id=…&user=%7B…%7D&auth_date=…&hash=…
 | `deadline_at` | unix-время дедлайна или `null` |
 | `drawn_at` | unix-время последней жеребьёвки (для троттлинга `/redraw`) |
 | `wishes_filled` | сколько участников заполнили пожелание |
-| `exclusions` | пары «не дарить друг другу» |
+| `activity_pending` | счётчики `{riddles, taunts, fights, total}`, ожидающих текущего пользователя |
+| `members[].has_avatar` | загружена ли фотография в этой игре |
+| `chat_id` / `chat_title` | групповой чат, за которым закреплена игра, или `null` |
+| `pending_invites` | массив `{invitee_id, inviter_id}` — приглашённые, ещё не ответившие |
 
 ### `POST /api/groups`
 
@@ -146,6 +154,26 @@ X-Telegram-Init-Data: query_id=…&user=%7B…%7D&auth_date=…&hash=…
 | `wish` | 0–1000 символов |
 
 Не переданное поле не изменяется.
+
+### `POST /api/groups/:id/me/avatar`
+
+Загрузить фотографию участника отдельно для этой игры. Тело — `image/jpeg`
+до 256 КиБ, `Content-Type: image/jpeg`. Клиент уменьшает и перекодирует файл
+перед отправкой; сервер дополнительно проверяет JPEG-контейнер. Ответ — игра
+в формате `GET /api/groups/:id`.
+
+Ошибки: `400` (некорректный JPEG), `413` (больше 256 КиБ), `415` (не JPEG),
+`404` (нет доступа к игре).
+
+### `DELETE /api/groups/:id/me/avatar`
+
+Удалить свою фотографию в этой игре. Ответ — игра в формате
+`GET /api/groups/:id`; повторное удаление безопасно.
+
+### `GET /api/groups/:id/members/:userId/avatar`
+
+Фотография участника этой же игры (`image/jpeg`). `404`, если фотографии нет
+или участник не состоит в игре. Чужие игры недоступны.
 
 ### `PATCH /api/groups/:id`
 
@@ -374,9 +402,15 @@ X-Telegram-Init-Data: query_id=…&user=%7B…%7D&auth_date=…&hash=…
 ## Приватность
 
 `GET /api/groups/:id` возвращает **всех** участников (имена, username,
-пожелания — они видимы внутри игры), но `recipient` содержит только
-собственного получателя. Чужие `recipient_id` в ответ не попадают никогда —
-это проверяется интеграционным тестом.
+пожелания и признак `has_avatar` — они видимы внутри игры), но `recipient`
+содержит только собственного получателя. Чужие `recipient_id` в ответ не
+попадают никогда — это проверяется интеграционным тестом.
+
+Фотографии (`GET .../members/:userId/avatar`) доступны только участникам той же
+игры. В групповом чате бот показывает только название игры, имена участников и
+статус: получатель, пожелания, бюджет, фотографии и язык туда не выводятся.
+Приглашённый видит, кто его пригласил; участники игры видят ожидающие
+приглашения, но не чужие получатели.
 
 ## Пример с curl
 
@@ -390,6 +424,24 @@ curl -i -H "X-Telegram-Init-Data: $(node -e '/* см. tests/backend.test.mjs */'
 ```
 
 ## Мини-игры и снежинки
+
+### `GET /api/groups/:id/activities`
+
+Персональное состояние загадок, подначиваний и снегобоя в игре. Возвращает:
+
+| Поле | Смысл |
+|------|-------|
+| `balance` | накопленные снежинки |
+| `tree_level`, `next_tree_cost` | уровень ёлки 1–5 и порог следующего или `null` |
+| `leaderboard` | `[{id, name, balance, tree_level}]` всех участников игры |
+| `taunt_templates` | доступные безобидные сценарии подначивания |
+| `riddles`, `taunts`, `fights` | открытые действия и последние 100 завершённых, где пользователь участник |
+
+### `POST /api/groups/:id/activities`
+
+Выполнить действие; тело — JSON с полем `action` (см. таблицу ниже). Ответ —
+такое же состояние, как у GET. Награда и завершение сохраняются одной
+транзакцией, повторное завершение — `409`.
 
 `GET /api/groups/:id/activities` и `POST /api/groups/:id/activities` требуют
 обычный заголовок Telegram initData и участия в указанной игре. `?lang=ru` или

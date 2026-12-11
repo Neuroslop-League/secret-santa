@@ -69,8 +69,11 @@ sudo systemctl stop secret-santa
 sudo -u secret-santa node -e '
 const {DatabaseSync}=require("node:sqlite");
 const d=new DatabaseSync("/opt/secret-santa/data/santa.sqlite");
+d.prepare("delete from activities where group_id=?").run(<id>);
+d.prepare("delete from activity_accounts where group_id=?").run(<id>);
 d.prepare("delete from minigame_players where round_id in (select id from minigame_rounds where group_id=?)").run(<id>);
 d.prepare("delete from minigame_rounds where group_id=?").run(<id>);
+d.prepare("delete from invites where group_id=?").run(<id>);
 d.prepare("delete from reminders where group_id=?").run(<id>);
 d.prepare("delete from exclusions where group_id=?").run(<id>);
 d.prepare("delete from members where group_id=?").run(<id>);

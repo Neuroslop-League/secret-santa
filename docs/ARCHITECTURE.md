@@ -146,6 +146,14 @@ translator(locale)('bot.cancelled')                // функция для од
 Схема (`SCHEMA`) и обёртки `q/all/run` над `node:sqlite`. Используется и
 сервером, и тестами, чтобы схема всегда совпадала.
 
+### `server/avatar.mjs`
+
+Проверяет JPEG-контейнер (маркеры SOI/EOI и корректные размеры), не доверяя
+`Content-Type`; загрузка ограничена 256 КиБ. Уменьшение и перекодирование
+выполняет браузер, сервер хранит только валидный JPEG и отдаёт его участникам
+той же игры. SVG и HTML не принимаются, поэтому активное содержимое не может
+попасть в ответ.
+
 ### Мини-приложение (`public/`)
 
 Язык интерфейса выбирается в `public/i18n.js` (два словаря с одинаковым набором
@@ -172,7 +180,9 @@ translator(locale)('bot.cancelled')                // функция для од
 
 SQLite через встроенный `node:sqlite` (`DatabaseSync`) — без npm-зависимостей.
 Режим WAL, `foreign_keys=ON`. Индексы: `members(user_id)`, `groups(owner_id)`,
-`exclusions(group_id)`, `minigame_rounds(group_id)`, `minigame_players(user_id)`.
+`exclusions(group_id)`, `invites(group_id)`, `invites(invitee_id)`,
+`minigame_rounds(group_id)`, `minigame_players(user_id)`, `activities(group_id)`
+(составной `group_id, id`).
 
 Таблица `exclusions` хранит взаимную пару один раз (`user_id < excluded_user_id`),
 таблица `reminders` — факты отправки напоминаний по ключу
@@ -190,7 +200,9 @@ CREATE TABLE groups(
   name TEXT NOT NULL,
   owner_id INTEGER NOT NULL REFERENCES users(id),
   invite_token TEXT NOT NULL UNIQUE,
-  started INTEGER NOT NULL DEFAULT 0
+  started INTEGER NOT NULL DEFAULT 0,
+  chat_id INTEGER,                 -- группа Telegram, если игра создана в чате
+  chat_title TEXT
 );
 CREATE TABLE members(
   group_id INTEGER NOT NULL REFERENCES groups(id),
@@ -198,9 +210,16 @@ CREATE TABLE members(
   name TEXT NOT NULL,
   wish TEXT NOT NULL DEFAULT '',
   recipient_id INTEGER REFERENCES users(id),
+  avatar BLOB,                     -- JPEG до 256 КиБ, необязательно
   PRIMARY KEY (group_id, user_id)
 );
 ```
+
+Колонки `members.avatar` и `groups.chat_id`/`chat_title` добавляются миграцией к
+существующей базе. Таблица `invites` хранит приглашения с согласием,
+`activity_accounts` — снежинки и уровень ёлки, `activities` — загадки,
+подначивания и снегобои; все они также создаются через `CREATE TABLE IF NOT
+EXISTS`.
 
 Таблица `minigame_rounds` хранит раунд мини-игры (`group_id`, `game`, `status`,
 `state` — непрозрачный JSON), `minigame_players` — участников раунда с их очками
@@ -300,7 +319,8 @@ CREATE TABLE members(
 - Нет ограничения частоты запросов на уровне приложения (защита — подпись
   Telegram и размеры тела).
 - Нет восстановления пароля/аккаунта: идентификация только через Telegram.
-- Пожелания и имена видны всем участникам игры — это осознанно.
+- Пожелания, имена и фотографии видны всем участникам игры — это осознанно;
+  в групповой чат они не выводятся.
 
 ## Активности участников
 

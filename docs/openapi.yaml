@@ -39,6 +39,8 @@ tags:
     description: Язык пользователя
   - name: MiniGames
     description: Мини-игры внутри игры «Тайный Санта»
+  - name: Activities
+    description: Загадки, подначивания и снегобой
 paths:
   /healthz:
     get:
@@ -605,6 +607,135 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /api/groups/{id}/activities:
+    parameters:
+      - $ref: '#/components/parameters/GameId'
+    get:
+      tags: [Activities]
+      summary: Состояние загадок, подначиваний и снегобоя
+      description: |
+        Только участник игры. Возвращает персональное состояние: баланс и
+        уровень ёлки, рейтинг, доступные шаблоны и действия, в которых
+        пользователь участвует. Чужие открытые действия не раскрываются.
+      operationId: getActivities
+      responses:
+        '200':
+          description: Состояние участника
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Activities'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [Activities]
+      summary: Действие в мини-игре
+      description: |
+        `action` определяет игру и операцию. Ответ — новое состояние, такое же,
+        как у GET. Награды начисляются в той же транзакции; повторное
+        завершение отклоняется с `409`.
+      operationId: actActivities
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ActivitiesActionRequest'
+      responses:
+        '200':
+          description: Состояние после действия
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Activities'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+
+  /api/groups/{id}/me/avatar:
+    parameters:
+      - $ref: '#/components/parameters/GameId'
+    post:
+      tags: [Membership]
+      summary: Загрузить свою фотографию
+      description: |
+        Только для участника игры. Принимает JPEG до 256 КиБ; клиент уменьшает
+        изображение перед отправкой. Файл проверяется по контейнеру, хранится в
+        БД и отдаётся только участникам этой игры. Ответ — обновлённая игра.
+      operationId: uploadMyAvatar
+      requestBody:
+        required: true
+        content:
+          image/jpeg:
+            schema:
+              type: string
+              format: binary
+      responses:
+        '200':
+          description: Игра после загрузки
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Group'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+    delete:
+      tags: [Membership]
+      summary: Удалить свою фотографию
+      operationId: deleteMyAvatar
+      responses:
+        '200':
+          description: Игра после удаления
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Group'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/groups/{id}/members/{userId}/avatar:
+    parameters:
+      - $ref: '#/components/parameters/GameId'
+      - $ref: '#/components/parameters/MemberId'
+    get:
+      tags: [Membership]
+      summary: Фотография участника
+      description: |
+        Доступна участнику той же игры. Отдаёт JPEG; `404`, если фотографии
+        нет или участник не состоит в игре.
+      operationId: getMemberAvatar
+      responses:
+        '200':
+          description: JPEG-изображение
+          content:
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
   /api/minigames:
     get:
       tags: [MiniGames]
@@ -833,6 +964,15 @@ components:
         type: integer
         format: int64
         minimum: 1
+    MemberId:
+      name: userId
+      in: path
+      required: true
+      description: Telegram ID участника игры
+      schema:
+        type: integer
+        format: int64
+        minimum: 1
 
   responses:
     BadRequest:
@@ -866,7 +1006,13 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
     PayloadTooLarge:
-      description: Тело запроса больше 16 КиБ
+      description: 'Тело запроса больше допустимого: 16 КиБ для JSON или 256 КиБ для фотографии'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    UnsupportedMediaType:
+      description: Фотография должна быть JPEG
       content:
         application/json:
           schema:
@@ -996,7 +1142,7 @@ components:
 
     Member:
       type: object
-      required: [id, username, name, wish]
+      required: [id, username, name, wish, has_avatar]
       properties:
         id:
           type: integer
@@ -1010,6 +1156,9 @@ components:
         wish:
           type: string
           maxLength: 1000
+        has_avatar:
+          type: boolean
+          description: Загружена ли фотография участника в этой игре; сама фотография отдаётся отдельным эндпоинтом
 
     Exclusion:
       type: object
@@ -1036,6 +1185,7 @@ components:
         - deadline_at
         - drawn_at
         - wishes_filled
+        - activity_pending
         - members
         - exclusions
         - recipient
@@ -1078,6 +1228,8 @@ components:
         wishes_filled:
           type: integer
           description: Сколько участников заполнили пожелание
+        activity_pending:
+          $ref: '#/components/schemas/ActivityPending'
         members:
           type: array
           items:
@@ -1091,6 +1243,20 @@ components:
             - $ref: '#/components/schemas/Member'
           nullable: true
           description: Получатель текущего пользователя; null до жеребьёвки
+        chat_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: Чат Telegram, за которым закреплена игра (если она создана в группе)
+        chat_title:
+          type: string
+          nullable: true
+          description: Название группового чата на момент привязки
+        pending_invites:
+          type: array
+          description: Приглашённые, которые ещё не ответили; видно участникам игры
+          items:
+            $ref: '#/components/schemas/PendingInvite'
 
     CreateGroupRequest:
       type: object
@@ -1158,18 +1324,6 @@ components:
           type: boolean
           default: false
           description: true — снять ограничение
-
-        chat_id:
-          type: integer
-          format: int64
-          nullable: true
-          description: Чат Telegram, за которым закреплена игра (если она создана в группе)
-        chat_title:
-          type: string
-          nullable: true
-        pending_invites:
-          type: integer
-          description: Сколько человек приглашены, но ещё не ответили
 
     DeletedGame:
       type: object
@@ -1371,6 +1525,291 @@ components:
           type: object
           default: {}
           additionalProperties: true
+
+    ActivityPending:
+      type: object
+      description: Персональные счётчики действий, ожидающих текущего пользователя
+      required: [riddles, taunts, fights, total]
+      properties:
+        riddles:
+          type: integer
+          minimum: 0
+        taunts:
+          type: integer
+          minimum: 0
+        fights:
+          type: integer
+          minimum: 0
+        total:
+          type: integer
+          minimum: 0
+          description: Сумма трёх счётчиков
+
+    PendingInvite:
+      type: object
+      required: [invitee_id, inviter_id]
+      properties:
+        invitee_id:
+          type: integer
+          format: int64
+        inviter_id:
+          type: integer
+          format: int64
+
+    ActivityLeaderboardEntry:
+      type: object
+      required: [id, name, balance, tree_level]
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        balance:
+          type: integer
+        tree_level:
+          type: integer
+          minimum: 1
+          maximum: 5
+
+    TauntTemplate:
+      type: object
+      required: [id, text]
+      properties:
+        id:
+          type: integer
+        text:
+          type: string
+
+    ActivityRiddle:
+      type: object
+      required: [id, from_id, to_id, question, status, attempts_left]
+      properties:
+        id:
+          type: integer
+          format: int64
+        from_id:
+          type: integer
+          format: int64
+        to_id:
+          type: integer
+          format: int64
+        question:
+          type: string
+        status:
+          type: string
+          enum: [pending, solved, failed]
+        attempts_left:
+          type: integer
+          minimum: 0
+          maximum: 3
+
+    TauntQuestion:
+      type: object
+      required: [question, options]
+      properties:
+        question:
+          type: string
+        options:
+          type: array
+          items:
+            type: string
+
+    TauntResult:
+      allOf:
+        - $ref: '#/components/schemas/TauntQuestion'
+        - type: object
+          required: [selected, correct]
+          properties:
+            selected:
+              type: integer
+              minimum: 0
+              maximum: 2
+            correct:
+              type: integer
+              minimum: 0
+              maximum: 2
+
+    ActivityTaunt:
+      type: object
+      required: [id, from_id, to_id, text, status, questions, results]
+      properties:
+        id:
+          type: integer
+          format: int64
+        from_id:
+          type: integer
+          format: int64
+        to_id:
+          type: integer
+          format: int64
+        text:
+          type: string
+        status:
+          type: string
+          enum: [pending, defended, failed, declined]
+        questions:
+          type: array
+          nullable: true
+          description: Только адресату и только пока ответ не отправлен
+          items:
+            $ref: '#/components/schemas/TauntQuestion'
+        results:
+          type: array
+          nullable: true
+          description: Разбор выбранных и правильных ответов; только адресату после ответа
+          items:
+            $ref: '#/components/schemas/TauntResult'
+
+    ActivityFightMove:
+      type: object
+      nullable: true
+      required: [attacker_id, hit_lane, dodge_lane, hit]
+      properties:
+        attacker_id:
+          type: integer
+          format: int64
+        hit_lane:
+          type: integer
+          minimum: 0
+          maximum: 2
+        dodge_lane:
+          type: integer
+          minimum: 0
+          maximum: 2
+        hit:
+          type: boolean
+
+    ActivityFight:
+      type: object
+      required: [id, from_id, to_id, status, phase, turn_id, from_hits, to_hits, winner_id, last_move]
+      properties:
+        id:
+          type: integer
+          format: int64
+        from_id:
+          type: integer
+          format: int64
+        to_id:
+          type: integer
+          format: int64
+        status:
+          type: string
+          enum: [pending, active, finished]
+        phase:
+          type: string
+          nullable: true
+          enum: [hit, dodge]
+        turn_id:
+          type: integer
+          format: int64
+          nullable: true
+        from_hits:
+          type: integer
+          minimum: 0
+          maximum: 3
+        to_hits:
+          type: integer
+          minimum: 0
+          maximum: 3
+        winner_id:
+          type: integer
+          format: int64
+          nullable: true
+        last_move:
+          $ref: '#/components/schemas/ActivityFightMove'
+
+    Activities:
+      type: object
+      required:
+        - balance
+        - tree_level
+        - next_tree_cost
+        - leaderboard
+        - taunt_templates
+        - riddles
+        - taunts
+        - fights
+      properties:
+        balance:
+          type: integer
+          description: Накопленные снежинки
+        tree_level:
+          type: integer
+          minimum: 1
+          maximum: 5
+        next_tree_cost:
+          type: integer
+          nullable: true
+          description: Порог следующего уровня или null на максимуме
+        leaderboard:
+          type: array
+          items:
+            $ref: '#/components/schemas/ActivityLeaderboardEntry'
+        taunt_templates:
+          type: array
+          items:
+            $ref: '#/components/schemas/TauntTemplate'
+        riddles:
+          type: array
+          items:
+            $ref: '#/components/schemas/ActivityRiddle'
+        taunts:
+          type: array
+          items:
+            $ref: '#/components/schemas/ActivityTaunt'
+        fights:
+          type: array
+          items:
+            $ref: '#/components/schemas/ActivityFight'
+
+    ActivitiesActionRequest:
+      type: object
+      required: [action]
+      additionalProperties: true
+      properties:
+        action:
+          type: string
+          enum:
+            - riddle_create
+            - riddle_guess
+            - taunt_create
+            - taunt_answer
+            - taunt_decline
+            - fight_create
+            - fight_accept
+            - fight_hit
+            - fight_dodge
+        id:
+          type: integer
+          format: int64
+          description: Идентификатор действия для ответов и ходов
+        to_id:
+          type: integer
+          format: int64
+          description: Получатель нового действия
+        question:
+          type: string
+          maxLength: 300
+        answers:
+          type: array
+          minItems: 1
+          maxItems: 5
+          description: Варианты новой загадки или три индекса ответов 0–2
+          items:
+            oneOf:
+              - type: string
+                maxLength: 100
+              - type: integer
+                minimum: 0
+                maximum: 2
+        answer:
+          type: string
+          maxLength: 100
+        lane:
+          type: integer
+          enum: [0, 1, 2]
+          description: Направление броска или уклонения
 
     Error:
       type: object
