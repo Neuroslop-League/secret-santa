@@ -76,12 +76,13 @@ fi
 # A backup that cannot be restored is not a backup: verify the gzip stream and
 # the SQLite header of the newest snapshot.
 #
-# `head` closes the pipe after the header, so `gzip` exits with SIGPIPE. With
+# `head` closes the pipe after 15 bytes ("SQLite format 3"), so `gzip` exits
+# with SIGPIPE. With
 # `pipefail` that status would make an otherwise valid snapshot look corrupted,
 # hence the explicit `|| true`: the substitution is best-effort and the header
 # check below decides the outcome.
 gzip -t "$target.gz"
-header=$(gzip -dc "$target.gz" 2>/dev/null | head -c 16) || true
+header=$(gzip -dc "$target.gz" 2>/dev/null | head -c 15) || true
 if [ "${header#SQLite format 3}" = "$header" ]; then
   die "Snapshot verification failed: $target.gz is not a SQLite database"
 fi
