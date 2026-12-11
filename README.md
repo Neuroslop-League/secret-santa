@@ -35,7 +35,7 @@ Telegram ── t.me/<бот>?startapp=… ──▶ мини-приложени
 | `server/minigames.mjs` | Движок мини-игр: реестр, раунды, изоляция данных по играм |
 | `server/db.mjs` | Схема, миграции и подключение к SQLite |
 | `package.json`, `.nvmrc` | Версия, npm-скрипты и требуемая версия Node.js |
-| `.github/workflows/` | CI: тесты на Node 24 и Docker smoke-тест |
+| `.github/workflows/` | CI: тесты на Node 24, Docker smoke-тест и уборка веток после закрытия PR |
 | `LICENSE`, `CHANGELOG.md` | MIT-лицензия и история версий |
 | `public/` | Мини-приложение: разметка, стили, логика, снегопад и переключение RU/EN |
 | `tests/backend.test.mjs` | Интеграционные тесты API на `node:test` |
