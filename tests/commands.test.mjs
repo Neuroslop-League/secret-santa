@@ -47,12 +47,8 @@ const lastNotification = () => sent[sent.length - 1];
 test('start and help describe the available flow', () => {
   const start = say(alice, '/start');
   assert.match(start.text, /Тайного Санту/);
-  assert.equal(start.keyboard[0][0].url, 'https://t.me/test_bot?startapp=');
-  const help = say(alice, '/help');
-  for (const name of ['/new', '/games', '/join', '/game', '/open', '/wish', '/name', '/invite',
-    '/draw', '/who', '/cancel', '/budget', '/deadline', '/remind', '/exclude', '/kick', '/leave', '/redraw']) {
-    assert.ok(help.text.includes(name), `help mentions ${name}`);
-  }
+  assert.equal(start.keyboard[0][0].callback_data, 'menu:create');
+  assert.match(say(alice, '/help').text, /главном меню/);
   assert.match(say(alice, '/bogus').text, /Неизвестная команда/);
   assert.equal(say(alice, 'просто сообщение'), null);
 });
@@ -99,7 +95,7 @@ test('wishes: set, show, clear, limit; game card shows budget, deadline and prog
   assert.match(card.text, /Бюджет<\/b>: 2000 ₽/);
   assert.match(card.text, /Дедлайн<\/b>: 31\.12\.2026 18:00 МСК/);
   assert.match(card.text, /Пожелания<\/b>: 1 из 2/);
-  assert.ok(card.keyboard.some(row => row[0].callback_data === 'x:1'), 'owner sees the exclusions button');
+  assert.ok(card.keyboard.some(row => row[0].callback_data === 'game:1:exclude'), 'owner sees the exclusions button');
 });
 
 test('budget and deadline: owner only, validated, Moscow time', () => {
@@ -183,7 +179,7 @@ test('redraw asks for confirmation, then requires the cooldown', () => {
   assert.match(ask.text, /Перемешать/);
   assert.equal(ask.keyboard[0][0].callback_data, 'rd:1');
   // Confirmation buttons appear on the card for the owner.
-  assert.match(say(alice, '/game').keyboard[1][0].text, /Перемешать заново/);
+  assert.ok(say(alice, '/game').keyboard.some(row => row[0].callback_data === 'game:1:redraw'));
   sent.length = 0;
   assert.match(press(alice, 'rd:1').text, /Статус: игра началась/);
   assert.equal(sent.length, 2, 'everybody is told about the new draw');
@@ -208,12 +204,15 @@ test('leave: confirmation button, ownership hand-over, last member deletes', () 
   assert.equal(ask.keyboard[0][0].callback_data, `lv:${id}`);
   assert.match(press(alice, 'no').text, /ничего не меняю/);
 
+  say(alice, '/leave');
   const left = press(alice, `lv:${id}`);
   assert.match(left.text, /покинули/);
   assert.match(left.text, /Организатором стал Боб/);
   assert.equal(game(id).owner_id, bob.id);
 
+  say(bob, '/leave');
   press(bob, `lv:${id}`);
+  say(dave, '/leave');
   const last = press(dave, `lv:${id}`);
   assert.match(last.text, /удалена/);
   assert.equal(game(id), undefined);
@@ -222,6 +221,7 @@ test('leave: confirmation button, ownership hand-over, last member deletes', () 
 test('leave is refused after the draw', () => {
   // Game 1 was drawn, so the leave button comes back as a domain error.
   say(alice, '/open 1');
+  say(alice, '/leave');
   const answer = press(alice, 'lv:1');
   assert.match(answer.text, /покинуть её нельзя|уже началась/);
   assert.equal(memberOfSafe(1, alice.id), true);
@@ -266,7 +266,7 @@ test('an English user gets English replies and English notifications', () => {
   const heidi = actor(88, 'Heidi', 'heidi');
   say(grace, '/language en');
   say(heidi, '/language en');
-  assert.match(say(grace, '/help').text, /Secret Santa — commands/);
+  assert.match(say(grace, '/help').text, /main menu/);
 
   const created = say(grace, '/new');
   assert.match(created.text, /What shall we call the game/);
@@ -357,4 +357,77 @@ test('an invitation can be declined, and only the organiser may invite', () => {
   press(sem, `ia:${gameId}`);
   say(rita, '/draw');
   assert.match(say(rita, '/add @third').text, /уже началась/);
+});
+
+test('button menus navigate, create and join games with confirmations', () => {
+  const owner = actor(12001, 'Menu owner');
+  const guest = actor(12002, 'Menu guest');
+  const buttons = result => result.keyboard.flat().map(b => b.callback_data);
+  assert.deepEqual(botCommands('en').map(x => x.command), ['start', 'menu', 'help', 'language']);
+  assert.ok(buttons(say(owner, '/menu')).includes('menu:create'));
+  assert.ok(!buttons(say(owner, '/start')).includes('adm:main'));
+  assert.ok(buttons(press(owner, 'menu:create')).includes('menu:main'));
+  const card = say(owner, 'Button game');
+  const id = q('SELECT id FROM groups WHERE name=?', 'Button game').id;
+  assert.ok(buttons(card).includes(`game:${id}:draw`));
+  assert.ok(buttons(press(owner, 'menu:games')).includes(`g:${id}`));
+  assert.ok(buttons(press(owner, `g:${id}`)).includes('menu:main'));
+  assert.ok(buttons(press(owner, 'menu:main')).includes('menu:games'));
+  press(guest, 'menu:join');
+  const joined = say(guest, `https://t.me/test_bot?startapp=${game(id).invite_token}`);
+  assert.ok(buttons(joined).includes(`game:${id}:leave`));
+  assert.match(press(owner, `game:${id}:drawconfirm`).text, /Доступ/);
+  assert.equal(game(id).started, 0);
+  assert.ok(buttons(press(owner, `game:${id}:draw`)).includes(`game:${id}:drawconfirm`));
+  assert.equal(game(id).started, 0);
+  assert.ok(buttons(press(guest, `game:${id}:leave`)).includes(`lv:${id}`));
+  assert.ok(domain.memberOf(id, guest.id));
+  press(guest, `lv:${id}`);
+  assert.equal(domain.memberOf(id, guest.id), undefined);
+  press(guest, 'menu:join');
+  say(guest, game(id).invite_token);
+  assert.match(press(guest, `game:${id}:draw`).text, /Доступ/);
+  press(owner, `game:${id}:draw`);
+  press(owner, `game:${id}:drawconfirm`);
+  assert.equal(game(id).started, 1);
+  for (const row of press(owner, `g:${id}`).keyboard) {
+    for (const item of row) assert.ok(Buffer.byteLength(item.callback_data || '') <= 64);
+  }
+});
+
+test('admin access, status, update throttling, restart and logs', async () => {
+  const { createLogBuffer, createUpdateRequest } = await import('../server/admin.mjs');
+  const { existsSync, readFileSync, unlinkSync } = await import('node:fs');
+  const admin = actor(13001, 'Admin');
+  const outsider = actor(13002, 'Outsider');
+  let tick = 1000;
+  const requestUpdate = createUpdateRequest(dir, () => tick);
+  const logs = createLogBuffer();
+  logs.add('123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijk initData=secret Authorization:BearerSecret ' + 'x'.repeat(400));
+  assert.ok(logs.list()[0].length <= 300);
+  assert.ok(!logs.list()[0].includes('ABCDEFGHIJKLMNOPQRSTUVWXYZ'));
+  assert.ok(!logs.list()[0].includes('BearerSecret'));
+  let restarts = 0;
+  const b = createCommands({ domain, adminIds: [admin.id], version: '9.8.7', logs, requestUpdate, restart: () => { restarts++; }, status: () => ({ bot: 'ok', polling: true }) });
+  const pressAdmin = data => b.handleCallback(admin, data);
+  assert.match(b.handleCallback(outsider, 'adm:status').text, /Доступ/);
+  assert.ok(!b.handleText(outsider, '/start').keyboard.flat().some(x => x.callback_data === 'adm:main'));
+  assert.match(pressAdmin('adm:status').text, /9\.8\.7[\s\S]*Время работы:[\s\S]*bot: ok/);
+  pressAdmin('adm:update');
+  assert.match(pressAdmin('adm:confirm-update').text, /запрошено/);
+  assert.ok(existsSync(join(dir, '.update-request')));
+  assert.equal(readFileSync(join(dir, '.update-request'), 'utf8'), String(admin.id));
+  unlinkSync(join(dir, '.update-request'));
+  pressAdmin('adm:update');
+  assert.match(pressAdmin('adm:confirm-update').text, /слишком частый/);
+  pressAdmin('adm:restart');
+  const result = pressAdmin('adm:confirm-restart');
+  result.afterSend();
+  assert.equal(restarts, 1);
+  assert.ok(!pressAdmin('adm:confirm-restart').afterSend);
+  assert.match(pressAdmin('adm:logs').text, /redacted/);
+  for (let i = 0; i < 210; i++) logs.add('entry ' + i);
+  assert.equal(logs.list().length, 200);
+  pressAdmin('adm:clear');
+  assert.equal(logs.list().length, 0);
 });

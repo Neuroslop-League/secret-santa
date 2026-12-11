@@ -422,11 +422,12 @@ log "BOT_USERNAME=$BOT_USERNAME  APP_URL=$APP_URL  DATABASE_PATH=$DATA_DIR/santa
 # --- 5. systemd ---------------------------------------------------------------
 say_step 'systemd'
 run install -m 0644 -o root -g root "$APP_DIR/deploy/systemd/secret-santa.service" "/etc/systemd/system/$SERVICE_NAME.service"
-for extra in secret-santa-update.service secret-santa-update.timer \
+for extra in secret-santa-update.service secret-santa-update.timer secret-santa-update.path \
              secret-santa-backup.service secret-santa-backup.timer; do
   run install -m 0644 -o root -g root "$APP_DIR/deploy/systemd/$extra" "/etc/systemd/system/$extra"
 done
 if [ "$DRY_RUN" = 0 ]; then
+  sed -i "s#<DATA_DIR>#$DATA_DIR#g" /etc/systemd/system/secret-santa-update.{path,service}
   # Apply a non-default layout to the main unit.
   sed -i \
     -e "s#^User=.*#User=$SERVICE_USER#" \
@@ -576,6 +577,7 @@ if [ "$DRY_RUN" = 1 ]; then
 else
   write_state_file
   setup_deploy_key
+  systemctl enable --now secret-santa-update.path
   systemctl enable --now secret-santa-update.timer
   systemctl enable --now secret-santa-backup.timer
   # One immediate snapshot proves the backup path works end to end.

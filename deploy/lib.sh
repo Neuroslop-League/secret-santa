@@ -14,10 +14,10 @@ say_step() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
 # Best-effort Telegram message to the administrator (optional).
 # Requires TELEGRAM_ADMIN_CHAT_ID in the environment file.
 notify_admin() {
-  local text=$1 token='' chat=''
+  local text=$1 requested_chat=${2:-} token='' chat=''
   [ -r "${ENV_FILE:-/nonexistent}" ] || return 0
   token=$(env_file_get BOT_TOKEN "$ENV_FILE" || true)
-  chat=$(env_file_get TELEGRAM_ADMIN_CHAT_ID "$ENV_FILE" || true)
+  chat=${requested_chat:-$(env_file_get TELEGRAM_ADMIN_CHAT_ID "$ENV_FILE" || true)}
   [ -n "$token" ] && [ -n "$chat" ] || return 0
   printf '%s' "$text" | curl -fsS -m 10 -o /dev/null \
     -X POST "https://api.telegram.org/bot${token}/sendMessage" \
@@ -63,6 +63,8 @@ read_state() {
 acquire_lock() {
   local lock=${1:-/run/secret-santa.lock}
   exec 9>"$lock"
+  # The unprivileged bot checks this lock read-only before restarting.
+  chmod a+r "$lock"
   flock -n 9 || die "Another Secret Santa task is already running ($lock)."
 }
 

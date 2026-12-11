@@ -42,9 +42,9 @@ if [ -r "$STATE_FILE" ]; then
 fi
 
 say_step 'Остановка служб'
-run systemctl disable --now secret-santa-update.timer secret-santa-backup.timer 2>/dev/null || true
+run systemctl disable --now secret-santa-update.path secret-santa-update.timer secret-santa-backup.timer 2>/dev/null || true
 run systemctl disable --now "$SERVICE_NAME".service 2>/dev/null || true
-for unit in secret-santa.service secret-santa-update.service secret-santa-update.timer \
+for unit in secret-santa.service secret-santa-update.service secret-santa-update.timer secret-santa-update.path \
             secret-santa-backup.service secret-santa-backup.timer; do
   run rm -f "/etc/systemd/system/$unit"
 done
