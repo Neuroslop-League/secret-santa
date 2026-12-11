@@ -169,5 +169,44 @@ else
 fi
 rm -rf "$tmp_node"
 
+step 'app dir checkout'
+# The installer left the copied tree untracked, so checking out the release
+# commit aborted with "untracked working tree files would be overwritten".
+# Reproduce the harmful sequence (a file that the target commit also carries)
+# and the fix (commit the tree, clean leftovers) in a scratch repository.
+tmp_repo=$(mktemp -d)
+result=$(
+  set +e
+  cd "$tmp_repo" || exit 1
+  git init --quiet .
+  printf 'one\n' > tracked.txt
+  git -c user.name=t -c user.email=t@t add -A && git -c user.name=t -c user.email=t@t commit -q -m first
+  git -c user.name=t -c user.email=t@t checkout -q -b second
+  printf 'two\n' > other.txt
+  git -c user.name=t -c user.email=t@t add -A && git -c user.name=t -c user.email=t@t commit -q -m second
+  git -c user.name=t -c user.email=t@t checkout -q master 2>/dev/null || git -c user.name=t -c user.email=t@t checkout -q main
+  # Broken agent: other.txt exists but belongs to the target commit and is untracked.
+  printf 'two\n' > other.txt
+  if git checkout -q second >/dev/null 2>&1; then echo 'refused=no'; else echo 'refused=yes'; fi
+  # Fixed agent: leftovers committed, then cleaned.
+  git -c user.name=t -c user.email=t@t add -A && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m snapshot
+  printf 'leftover\n' > leftover.txt
+  git clean -fdq >/dev/null 2>&1
+  if git checkout -q second >/dev/null 2>&1 && [ ! -f leftover.txt ]; then echo 'fixed=yes'; else echo 'fixed=no'; fi
+)
+if printf '%s' "$result" | grep -q 'refused=yes' && printf '%s' "$result" | grep -q 'fixed=yes'; then
+  ok 'untracked files abort a checkout; commit + clean fixes it'
+else
+  bad "unexpected checkout behaviour: $(printf '%s' "$result" | tr '\n' ' ')"
+fi
+rm -rf "$tmp_repo"
+
+# The installer must commit the copied tree before any checkout.
+if awk '/rsync -a --delete/,/checkout --quiet --detach/' deploy/install.sh | grep -q 'commit --quiet'; then
+  ok 'install.sh commits the tree before checkout'
+else
+  bad 'install.sh may still checkout over untracked files'
+fi
+
 if [ "$fail" -eq 0 ]; then printf '\nAll deployment checks passed.\n'; else printf '\nSome checks failed.\n'; fi
 exit "$fail"

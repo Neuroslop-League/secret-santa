@@ -145,6 +145,16 @@ backup_helper=$BIN_DIR/secret-santa-backup
 "$backup_helper" >/dev/null || die 'Backup failed; aborting the update.'
 
 say_step 'Переключение кода'
+# A stale untracked file (someone copied a release by hand, or the installer
+# left the tree uncommitted) makes `git checkout` refuse to move with
+# "untracked working tree files would be overwritten". Such files are not part
+# of any release, so they are removed first; everything tracked is untouched.
+untracked=$(git -C "$APP_DIR" clean -nd 2>/dev/null || true)
+if [ -n "$untracked" ]; then
+  log 'Удаляю посторонние файлы, мешающие обновлению:'
+  printf '%s\n' "$untracked"
+  git -C "$APP_DIR" clean -fdq || die 'Не удалось убрать посторонние файлы в $APP_DIR.'
+fi
 git checkout --quiet --detach "$target"
 
 # Release metadata is refreshed on every update (helper scripts, units, nginx
