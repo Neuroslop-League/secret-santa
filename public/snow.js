@@ -65,6 +65,7 @@
     scheduleGust(now);
     const blowing = now < gust.until;
     const wind = blowing ? gust.strength : 0.35;
+    const color = document.documentElement?.dataset.theme === 'light' ? '86,119,98' : '255,255,255';
 
     field.clearRect(0, 0, width, height);
     for (let index = 0; index < flakes.length; index += 1) {
@@ -84,13 +85,13 @@
 
       field.beginPath();
       field.arc(flake.x, flake.y, flake.r, 0, Math.PI * 2);
-      field.fillStyle = `rgba(255,255,255,${flake.alpha})`;
+      field.fillStyle = `rgba(${color},${flake.alpha})`;
       field.fill();
       if (flake.r > 1.9) {
         // Larger flakes get a soft halo so the blizzard reads as depth.
         field.beginPath();
         field.arc(flake.x, flake.y, flake.r * 2.4, 0, Math.PI * 2);
-        field.fillStyle = `rgba(255,255,255,${flake.alpha * 0.08})`;
+        field.fillStyle = `rgba(${color},${flake.alpha * 0.08})`;
         field.fill();
       }
     }
@@ -110,7 +111,7 @@
 
   window.addEventListener('resize', resize, { passive: true });
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) stop(); else start();
+    if (document.hidden || reduced?.matches) stop(); else start();
   });
   if (reduced) {
     const applyPreference = () => (reduced.matches ? stop() : start());

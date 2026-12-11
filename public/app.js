@@ -21,8 +21,10 @@ const gameIcon = "<svg class=\"icon\" viewBox=\"0 0 24 24\" fill=\"none\" stroke
 let pendingCount = 0;
 let pendingRequest = 0;
 try { if (localStorage.getItem('santa-theme') === 'light') theme = 'light'; } catch {}
+function setNavActive(active) { for (const [name, ids] of Object.entries({home:['nav-home','side-home'],games:['nav-games','side-games'],profile:['nav-profile','side-profile'],settings:['nav-settings','side-settings']})) for (const id of ids) document.getElementById(id)?.setAttribute('aria-current', name === active ? 'page' : 'false'); }
+function setView(view) { root.dataset.view = view; setNavActive(({home:'home',create:'home',group:'home',chooser:'games',activities:'games',settings:'settings'})[view] || 'home'); }
 function setTheme(next) { theme = next === 'light' ? 'light' : 'dark'; document.documentElement.dataset.theme = theme; try { localStorage.setItem('santa-theme', theme); } catch {} document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#0b2d20' : '#f8f5ec'); }
-function updateNav(active, count) { const games=document.getElementById('nav-games'), settingsButton=document.getElementById('nav-settings'), badge=document.getElementById('nav-badge'); if (active && games) games.setAttribute('aria-current',active === 'games' ? 'page' : 'false'); if (active && settingsButton) settingsButton.setAttribute('aria-current',active === 'settings' ? 'page' : 'false'); if (badge && count !== undefined) { pendingCount = count; badge.hidden = count <= 0; badge.textContent = count > 99 ? '99+' : String(count); badge.setAttribute('aria-label', t('pendingActions',{count})); } }
+function updateNav(active, count) { const badge=document.getElementById('nav-badge'); if (badge && count !== undefined) { pendingCount=count; badge.hidden=count<=0; badge.textContent=count>99?'99+':String(count); badge.setAttribute('aria-label',t('pendingActions',{count})); } }
 async function refreshPending() { const request = ++pendingRequest; try { const groups = await api('/groups'); if (request !== pendingRequest) return; updateNav(null, groups.reduce((sum, group) => sum + (group.activity_pending?.total || 0), 0)); updateGroupBadges(groups); } catch { /* Keep the last count until the next successful refresh. */ } }
 function pendingBadge(count, id) { return '<span class="pending-badge" data-pending-group="'+esc(id)+'" '+(count > 0 ? '' : 'hidden')+' aria-label="'+esc(t('pendingActions',{count}))+'">'+(count > 99 ? '99+' : esc(count))+'</span>'; }
 function updateGroupBadges(groups) { root.querySelectorAll('[data-pending-group]').forEach(badge => { const group=groups.find(item => String(item.id) === badge.dataset.pendingGroup); if (!group) return; const count=group.activity_pending?.total || 0; badge.hidden=count<=0; badge.textContent=count>99?'99+':String(count); badge.setAttribute('aria-label',t('pendingActions',{count})); }); }
@@ -61,6 +63,7 @@ function applyShell() {
   document.getElementById('footer-text').textContent = t('footer');
   document.title = t('brandTitle');
   document.getElementById('settings-open').setAttribute('aria-label', t('appSettings'));
+  for (const [id,key] of [['sidebar-title','brandTitle'],['sidebar-tagline','brandTagline'],['side-home-label','yourGames'],['nav-home-label','yourGames'],['side-games-label','minigames'],['side-settings-label','settingsNav'],['side-profile-label','profileNavLong'],['nav-profile-label','profileNav']]) { const el=document.getElementById(id); if(el) el.textContent=t(key); }
   document.getElementById('mobile-nav')?.setAttribute('aria-label',t('navigation')); updateNav(null,pendingCount);
   const gamesLabel=document.getElementById('nav-games-label'), settingsLabel=document.getElementById('nav-settings-label'); if(gamesLabel) gamesLabel.textContent=t('gamesNav'); if(settingsLabel) settingsLabel.textContent=t('settingsNav');
 }
@@ -127,7 +130,7 @@ const on = (id, event, fn) => document.getElementById(id)?.addEventListener(even
 
 // --- Screens -----------------------------------------------------------------
 async function home() {
-  groupDraft = null; currentGroupId = null; onActivities = false; settingsVisible = false; currentScreen = () => home(); clearAvatarURLs();
+  setView('home'); groupDraft = null; currentGroupId = null; onActivities = false; settingsVisible = false; currentScreen = () => home(); clearAvatarURLs();
   showNotice('');
   root.innerHTML = `<div class="loading"><span class="loading-flake" aria-hidden="true">${snowIcon}</span>${t('loading')}</div>`;
   const request = ++pendingRequest;
@@ -165,6 +168,7 @@ async function home() {
 }
 
 async function chooseActivityGroup() {
+  setView('chooser');
   settingsVisible = false; currentGroupId = null; onActivities = false; groupDraft = null;
   currentScreen = () => chooseActivityGroup(); clearAvatarURLs(); showNotice(''); updateNav('games');
   const groups = await api('/groups');
@@ -173,7 +177,21 @@ async function chooseActivityGroup() {
   root.querySelectorAll('[data-activity-group]').forEach(button => button.addEventListener('click',()=>openActivities(button.dataset.activityGroup).catch(error=>showNotice(error.message))));
 }
 
+async function openProfile(groupId) {
+  await openGroup(groupId, 'profile');
+  restoreGroupDraft(groupId);
+  document.getElementById('profile')?.scrollIntoView({behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block:'start'});
+}
+async function chooseProfileGroup() {
+  setView('chooser'); setNavActive('profile'); settingsVisible=false; currentGroupId=null; onActivities=false; currentScreen=()=>chooseProfileGroup(); clearAvatarURLs(); showNotice('');
+  const groups=await api('/groups');
+  root.innerHTML=`<button id="profile-choose-back" class="button text back">${t('backAll')}</button><div class="title-row"><h1>${t('chooseProfileGroup')}</h1></div>${groups.length ? groups.map(g=>`<button class="card game-card" data-profile-group="${esc(g.id)}"><span class="game-icon">${snowIcon}</span><strong>${esc(g.name)}</strong></button>`).join('') : `<div class="card empty">${t('emptyGames')}</div>`}`;
+  on('profile-choose-back','click',()=>home().catch(error=>showNotice(error.message)));
+  root.querySelectorAll('[data-profile-group]').forEach(button=>button.addEventListener('click',()=>openProfile(button.dataset.profileGroup).catch(error=>showNotice(error.message))));
+}
+
 function createForm() {
+  setView('create');
   currentGroupId = null; onActivities = false; settingsVisible = false; currentScreen = () => createForm(); clearAvatarURLs();
   showNotice('');
   root.innerHTML = `<button id="back" class="button text back">${t('backAll')}</button><div class="title-row"><div><div class="eyebrow" style="color:#9c765a">${t('newAdventure')}</div><h1>${t('createTitle')}</h1><p class="muted">${t('createHint')}</p></div></div><form id="create-form" class="card form-stack"><div class="field"><label for="group-name">${t('nameLabel')}</label><input id="group-name" name="name" placeholder="${t('namePlaceholder')}" maxlength="80" required></div><button class="button full" type="submit">${t('createTitle')}</button></form>`;
@@ -196,8 +214,9 @@ function memberRow(m, g) {
   return `<div class="member"><span class="avatar" data-avatar-user="${esc(m.id)}" data-has-avatar="${m.has_avatar ? '1' : '0'}">${snowIcon}</span><div><strong>${esc(m.name)}${isMe ? t('you') : ''}</strong><small>${esc(identity(m))}</small></div>${String(m.id) === String(g.owner_id) ? `<span class="owner">${t('organiser')}</span>` : ''}${kick}</div>`;
 }
 
-async function openGroup(id) {
-  settingsVisible = false; currentScreen = () => openGroup(id); clearAvatarURLs();
+async function openGroup(id, panel = 'overview') {
+  setView('group');
+  settingsVisible = false; currentScreen = () => openGroup(id, panel); clearAvatarURLs();
   showNotice('');
   root.innerHTML = `<div class="loading"><span class="loading-flake" aria-hidden="true">${snowIcon}</span>${t('opening')}</div>`;
   const g = await api('/groups/' + encodeURIComponent(id));
@@ -215,23 +234,28 @@ async function openGroup(id) {
   })).filter(pair => pair.a && pair.b);
 
   root.innerHTML = `<button id="back" class="button text back">${t('backAll')}</button><div class="title-row"><div><div class="eyebrow" style="color:#9c765a">${t('secretSanta')}</div><h1>${esc(g.name)}</h1></div><span class="badge ${g.started ? 'started' : ''}" style="margin-left:auto">${g.started ? t('badgeStarted') : t('badgeCollecting')}</span></div>
-  <section class="card"><div class="details"><div class="detail"><span>${t('budget')}</span><strong>${esc(g.budget || t('notSet'))}</strong></div><div class="detail"><span>${t('deadline')}</span><strong>${esc(formatDeadline(g.deadline_at))}</strong></div></div>
+  <nav class="group-tabs" aria-label="${t('groupNavigation')}"><button type="button" data-group-panel="overview">${t('groupOverview')}</button><button type="button" data-group-panel="members">${t('members')}</button><button type="button" data-group-panel="profile">${t('profileNav')}</button></nav>
+  <section class="card" data-group-section="overview"><div class="details"><div class="detail"><span>${t('budget')}</span><strong>${esc(g.budget || t('notSet'))}</strong></div><div class="detail"><span>${t('deadline')}</span><strong>${esc(formatDeadline(g.deadline_at))}</strong></div></div>
     ${!g.started ? `<div class="section-head" style="margin:6px 0 4px"><h2 style="font-size:14px">${t('wishes')}</h2><span class="muted">${t('wishesOf', { filled, total: g.members.length })}</span></div><div class="progress"><i style="width:${g.members.length ? Math.round(filled / g.members.length * 100) : 0}%"></i></div>${g.is_owner ? `<button id="remind" class="button secondary full small" style="margin-top:10px">${t('remindMembers')}</button>` : ''}` : ''}
     ${g.is_owner ? `<details style="margin-top:14px"><summary class="muted" style="cursor:pointer">${t('setup')}</summary><form id="details" class="detail-form"><div class="field"><label for="details-name">${t('nameField')}</label><input id="details-name" maxlength="80" value="${esc(g.name)}"></div><div class="field"><label for="details-budget">${t('budgetField')}</label><input id="details-budget" maxlength="80" placeholder="${t('budgetPlaceholder')}" value="${esc(g.budget || '')}"></div><div class="field"><label for="details-deadline">${t('deadlineField')}</label><input id="details-deadline" placeholder="31.12.2026 18:00" value="${esc(deadlineInputValue(g.deadline_at))}"><p class="hint">${t('deadlineHint')}</p></div><button class="button secondary full" type="submit">${t('saveSettings')}</button></form></details>` : ''}
   </section>
-  ${g.started && g.recipient ? `<section class="card recipient"><div class="eyebrow">${t('yourRecipient')}</div><h2>${esc(g.recipient.name)}</h2><div class="muted">${esc(identity(g.recipient))}</div><div class="divider"></div><strong style="font-size:12px">${t('giftWish')}</strong><p>${esc(g.recipient.wish || t('noWishes'))}</p></section>` : ''}
-  <section class="card"><div class="section-head" style="margin:0 0 10px"><h2>${t('members')}</h2><span class="muted">${g.members.length}</span></div>${g.members.map(m => memberRow(m, g)).join('')}</section>
-  <section class="card"><div class="section-head" style="margin:0 0 14px"><h2>${t('aboutYou')}</h2></div><form id="profile" class="form-stack"><div class="field"><label>${t('avatarLabel')}</label><div class="avatar-editor"><span class="avatar avatar-large" data-avatar-user="${esc(me.id)}" data-has-avatar="${self?.has_avatar ? '1' : '0'}">${snowIcon}</span><div><label class="button secondary small avatar-upload" for="avatar-file">${t('avatarChoose')}</label><input id="avatar-file" type="file" accept="image/jpeg,image/png,image/webp" class="visually-hidden">${self?.has_avatar ? `<button id="avatar-remove" type="button" class="button text avatar-remove">${t('avatarRemove')}</button>` : ''}</div></div><p class="hint">${t('avatarHint')}</p></div><div class="field"><label for="profile-name">${t('nameInGame')}</label><input id="profile-name" maxlength="80" required value="${esc(self?.name || '')}" placeholder="${t('howToCall')}"></div><div class="field"><label for="profile-wish">${t('giftWish')}</label><textarea id="profile-wish" maxlength="1000" placeholder="${t('wishPlaceholder')}">${esc(self?.wish || '')}</textarea><p class="hint">${t('wishHint')}</p></div><button class="button secondary full" type="submit">${t('save')}</button></form></section>
-  ${!g.started && g.is_owner ? `<section class="card"><h2>${t('excludedPairs')}</h2><p class="muted">${t('excludedPairsHint')}</p>${pairs.length ? `<div class="pairs">${pairs.map(pair => `<span class="pair">${esc(pair.a.name)} ⇄ ${esc(pair.b.name)}<button data-unexclude="${esc(pair.b.id)}" title="${t('excludeMember')}">×</button></span>`).join('')}</div>` : ''}<form id="pair" class="stack"><div class="field"><label for="pair-user">${t('member')}</label><select id="pair-user" class="field">${g.members.filter(m => String(m.id) !== String(me.id)).map(m => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('')}</select></div><button class="button secondary full" type="submit">${t('doNotGiftEachOther')}</button></form></section>` : ''}
-  ${!g.started && g.is_owner ? `<section class="card" id="add-members"><h2>${t('addMembers')}</h2><p class="muted">${t('addMembersHint')}</p><form id="add-member" class="stack"><div class="field"><label for="add-target">@username</label><input id="add-target" placeholder="@username" maxlength="64"></div><button class="button secondary full" type="submit">${t('addMemberButton')}</button></form><div id="pending-invites"></div></section>` : ''}
-  ${!g.started ? `<section class="card"><h2>${t('inviteFriends')}</h2><p class="muted">${t('inviteHint')}</p><div class="actions"><button id="invite" class="button secondary full">${t('shareInvite')}</button>${g.is_owner ? `<button id="draw" class="button full">${t('runDraw')}</button><p class="hint">${t('drawHint')}</p>` : ''}<button id="leave" class="button text full" style="color:#8c4e39">${t('leaveGame')}</button></div></section>` : `<section class="card"><p class="muted">${t('drawnNote')}</p>${g.is_owner ? `<button id="redraw" class="button secondary full" style="margin-top:10px">${t('shuffleAgain')}</button>` : ''}</section>`}
-  <section class="card activities-promo"><h2>${t('minigames')}</h2><p class="muted">${t('activitiesIntro')}</p><button id="activities-open" class="button secondary full">${t('activitiesOpen')} ${pendingBadge(g.activity_pending?.total || 0, g.id)}</button></section>`;
+  ${g.started && g.recipient ? `<section class="card recipient" data-group-section="overview"><div class="eyebrow">${t('yourRecipient')}</div><h2>${esc(g.recipient.name)}</h2><div class="muted">${esc(identity(g.recipient))}</div><div class="divider"></div><strong style="font-size:12px">${t('giftWish')}</strong><p>${esc(g.recipient.wish || t('noWishes'))}</p></section>` : ''}
+  <section class="card" data-group-section="members"><div class="section-head" style="margin:0 0 10px"><h2>${t('members')}</h2><span class="muted">${g.members.length}</span></div>${g.members.map(m => memberRow(m, g)).join('')}</section>
+  <section class="card" data-group-section="profile"><div class="section-head" style="margin:0 0 14px"><h2>${t('aboutYou')}</h2></div><form id="profile" class="form-stack"><div class="field"><label>${t('avatarLabel')}</label><div class="avatar-editor"><span class="avatar avatar-large" data-avatar-user="${esc(me.id)}" data-has-avatar="${self?.has_avatar ? '1' : '0'}">${snowIcon}</span><div><button class="button secondary small avatar-upload" id="avatar-trigger" type="button">${t('avatarChoose')}</button><input id="avatar-file" type="file" accept="image/jpeg,image/png,image/webp" class="visually-hidden">${self?.has_avatar ? `<button id="avatar-remove" type="button" class="button text avatar-remove">${t('avatarRemove')}</button>` : ''}</div></div><p class="hint">${t('avatarHint')}</p></div><div class="field"><label for="profile-name">${t('nameInGame')}</label><input id="profile-name" maxlength="80" required value="${esc(self?.name || '')}" placeholder="${t('howToCall')}"></div><div class="field"><label for="profile-wish">${t('giftWish')}</label><textarea id="profile-wish" maxlength="1000" placeholder="${t('wishPlaceholder')}">${esc(self?.wish || '')}</textarea><p class="hint">${t('wishHint')}</p></div><button class="button secondary full" type="submit">${t('save')}</button></form></section>
+  ${!g.started && g.is_owner ? `<section class="card" data-group-section="overview"><h2>${t('excludedPairs')}</h2><p class="muted">${t('excludedPairsHint')}</p>${pairs.length ? `<div class="pairs">${pairs.map(pair => `<span class="pair">${esc(pair.a.name)} ⇄ ${esc(pair.b.name)}<button data-unexclude="${esc(pair.b.id)}" title="${t('excludeMember')}">×</button></span>`).join('')}</div>` : ''}<form id="pair" class="stack"><div class="field"><label for="pair-user">${t('member')}</label><select id="pair-user" class="field">${g.members.filter(m => String(m.id) !== String(me.id)).map(m => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('')}</select></div><button class="button secondary full" type="submit">${t('doNotGiftEachOther')}</button></form></section>` : ''}
+  ${!g.started && g.is_owner ? `<section class="card" data-group-section="members" id="add-members"><h2>${t('addMembers')}</h2><p class="muted">${t('addMembersHint')}</p><form id="add-member" class="stack"><div class="field"><label for="add-target">Telegram ID</label><input id="add-target" placeholder="Telegram ID" inputmode="numeric" maxlength="64"></div><button class="button secondary full" type="submit">${t('addMemberButton')}</button></form><div id="pending-invites"></div></section>` : ''}
+  ${!g.started ? `<section class="card" data-group-section="overview"><h2>${t('inviteFriends')}</h2><p class="muted">${t('inviteHint')}</p><div class="actions"><button id="invite" class="button secondary full">${t('shareInvite')}</button>${g.is_owner ? `<button id="draw" class="button full">${t('runDraw')}</button><p class="hint">${t('drawHint')}</p>` : ''}<button id="leave" class="button text full" style="color:#8c4e39">${t('leaveGame')}</button></div></section>` : `<section class="card" data-group-section="overview"><p class="muted">${t('drawnNote')}</p>${g.is_owner ? `<button id="redraw" class="button secondary full" style="margin-top:10px">${t('shuffleAgain')}</button>` : ''}</section>`}
+  <section class="card activities-promo" data-group-section="overview"><h2>${t('minigames')}</h2><p class="muted">${t('activitiesIntro')}</p><button id="activities-open" class="button secondary full">${t('activitiesOpen')} ${pendingBadge(g.activity_pending?.total || 0, g.id)}</button></section>`;
 
   on('back', 'click', () => home().catch(e => showNotice(e.message)));
+  function showPanel(next) { panel = next; setNavActive(panel === 'profile' ? 'profile' : 'home'); currentScreen = () => openGroup(id, panel); root.querySelectorAll('[data-group-section]').forEach(section => { section.hidden = section.dataset.groupSection !== panel; }); root.querySelectorAll('[data-group-panel]').forEach(button => { button.setAttribute('aria-current', button.dataset.groupPanel === panel ? 'page' : 'false'); }); }
+  root.querySelectorAll('[data-group-panel]').forEach(button => button.addEventListener('click', () => showPanel(button.dataset.groupPanel)));
+  showPanel(panel);
   on('activities-open', 'click', () => { captureGroupDraft(); openActivities(id).catch(e => showNotice(e.message)); });
   loadAvatars(id);
-  on('avatar-file', 'change', e => { const input = e.currentTarget; const file = input.files[0]; if (!file) return; action(input, async () => { try { const name = document.getElementById('profile-name').value, wish = document.getElementById('profile-wish').value; const image = await resizeAvatar(file); await avatarRequest(id, 'POST', image); await openGroup(id); document.getElementById('profile-name').value = name; document.getElementById('profile-wish').value = wish; showNotice(t('avatarSaved')); } finally { input.value = ''; } }); });
-  on('avatar-remove', 'click', e => action(e.currentTarget, async () => { const name = document.getElementById('profile-name').value, wish = document.getElementById('profile-wish').value; await avatarRequest(id, 'DELETE'); await openGroup(id); document.getElementById('profile-name').value = name; document.getElementById('profile-wish').value = wish; showNotice(t('avatarRemoved')); }));
+  on('avatar-trigger', 'click', () => document.getElementById('avatar-file').click());
+  on('avatar-file', 'change', e => { const input = e.currentTarget; const file = input.files[0]; if (!file) return; action(input, async () => { try { const name = document.getElementById('profile-name').value, wish = document.getElementById('profile-wish').value; const image = await resizeAvatar(file); await avatarRequest(id, 'POST', image); await openGroup(id, panel); document.getElementById('profile-name').value = name; document.getElementById('profile-wish').value = wish; showNotice(t('avatarSaved')); } finally { input.value = ''; } }); });
+  on('avatar-remove', 'click', e => action(e.currentTarget, async () => { const name = document.getElementById('profile-name').value, wish = document.getElementById('profile-wish').value; await avatarRequest(id, 'DELETE'); await openGroup(id, panel); document.getElementById('profile-name').value = name; document.getElementById('profile-wish').value = wish; showNotice(t('avatarRemoved')); }));
   on('profile', 'submit', e => {
     e.preventDefault();
     action(e.currentTarget.querySelector('button'), async () => {
@@ -239,7 +263,7 @@ async function openGroup(id) {
         name: document.getElementById('profile-name').value.trim(),
         wish: document.getElementById('profile-wish').value.trim(),
       });
-      groupDraft = null; await openGroup(id);
+      groupDraft = null; await openGroup(id, panel);
       showNotice(t('saved'));
     });
   });
@@ -254,7 +278,7 @@ async function openGroup(id) {
   on('draw', 'click', e => {
     const button = e.currentTarget;
     confirmAction(t('confirmDraw')).then(ok => {
-      if (ok) action(button, async () => { await api('/groups/' + encodeURIComponent(id) + '/draw', 'POST'); await openGroup(id); });
+      if (ok) action(button, async () => { await api('/groups/' + encodeURIComponent(id) + '/draw', 'POST'); await openGroup(id, panel); });
     });
   });
   on('redraw', 'click', e => {
@@ -262,7 +286,7 @@ async function openGroup(id) {
     confirmAction(t('confirmRedraw')).then(ok => {
       if (ok) action(button, async () => {
         await api('/groups/' + encodeURIComponent(id) + '/redraw', 'POST');
-        await openGroup(id);
+        await openGroup(id, panel);
         showNotice(t('redrawn'));
       });
     });
@@ -284,7 +308,7 @@ async function openGroup(id) {
         budget: document.getElementById('details-budget').value.trim(),
         deadline_at: deadlineText ? parseDeadline(deadlineText) : null,
       });
-      await openGroup(id);
+      await openGroup(id, panel);
       showNotice(t('settingsSaved'));
     });
   });
@@ -292,7 +316,7 @@ async function openGroup(id) {
     e.preventDefault();
     action(e.currentTarget.querySelector('button'), async () => {
       await api('/groups/' + encodeURIComponent(id) + '/exclude', 'POST', { user_id: Number(document.getElementById('pair-user').value) });
-      await openGroup(id);
+      await openGroup(id, panel);
       showNotice(t('pairSaved'));
     });
   });
@@ -303,21 +327,21 @@ async function openGroup(id) {
       const raw = document.getElementById('add-target').value.trim();
       // The API takes a numeric user id; @username is resolved server-side by
       // the bot, so the app asks the person for the id it can verify.
-      const userId = Number(raw.replace(/^@/, ''));
+      const userId = /^\d+$/.test(raw) ? Number(raw) : NaN;
       if (!Number.isSafeInteger(userId) || userId <= 0) throw new Error(t('addMembersHint'));
       await api('/groups/' + encodeURIComponent(id) + '/invite', 'POST', { user_id: userId });
-      await openGroup(id);
+      await openGroup(id, panel);
       showNotice(t('memberInvited', { name: raw }));
     });
   });
   root.querySelectorAll('[data-unexclude]').forEach(button => button.addEventListener('click', () => action(button, async () => {
     await api('/groups/' + encodeURIComponent(id) + '/exclude', 'POST', { user_id: Number(button.dataset.unexclude), remove: true });
-    await openGroup(id);
+    await openGroup(id, panel);
   })));
   root.querySelectorAll('[data-kick]').forEach(button => button.addEventListener('click', () => confirmAction(t('confirmKick', { name: button.dataset.name })).then(ok => {
     if (ok) action(button, async () => {
       await api('/groups/' + encodeURIComponent(id) + '/kick', 'POST', { user_id: Number(button.dataset.kick) });
-      await openGroup(id);
+      await openGroup(id, panel);
       showNotice(t('memberRemoved'));
     });
   })));
@@ -372,6 +396,7 @@ async function init() {
 }
 
 function settings(previous = currentScreen) {
+  setView('settings');
   settingsVisible = true; currentScreen = () => settings(previous); clearAvatarURLs(); showNotice(''); updateNav('settings');
   root.innerHTML = `<button id="settings-back" class="button text back">${t('settingsBack')}</button><div class="title-row"><h1>${t('appSettings')}</h1></div><section class="card"><h2>${t('languageLabel')}</h2><div class="settings-languages" role="group" aria-label="${t('languageLabel')}"><button type="button" class="button secondary" data-lang="ru" aria-pressed="${lang === 'ru'}">Русский</button><button type="button" class="button secondary" data-lang="en" aria-pressed="${lang === 'en'}">English</button></div></section><section class="card"><h2>${t('themeLabel')}</h2><div class="settings-languages" role="group" aria-label="${t('themeLabel')}"><button type="button" class="button secondary" data-theme-choice="dark" aria-pressed="${theme === 'dark'}">${t('darkTheme')}</button><button type="button" class="button secondary" data-theme-choice="light" aria-pressed="${theme === 'light'}">${t('lightTheme')}</button></div></section>`;
   on('settings-back', 'click', () => Promise.resolve(previous()).catch(e => showNotice(e.message)));
@@ -390,6 +415,10 @@ function openSettings() {
 }
 document.getElementById('settings-open').addEventListener('click', openSettings);
 document.getElementById('nav-settings')?.addEventListener('click', openSettings);
+document.getElementById('side-settings')?.addEventListener('click', openSettings);
+document.getElementById('side-games')?.addEventListener('click', () => document.getElementById('nav-games')?.click());
+for (const id of ['nav-home','side-home']) document.getElementById(id)?.addEventListener('click', () => { if (me) home().catch(error=>showNotice(error.message)); });
+for (const id of ['nav-profile','side-profile']) document.getElementById(id)?.addEventListener('click', () => { if (!me) return; captureGroupDraft(); const next=currentGroupId !== null ? openProfile(currentGroupId) : chooseProfileGroup(); next.catch(error=>showNotice(error.message)); });
 document.getElementById('nav-games')?.addEventListener('click', () => { if (!me) return; captureGroupDraft(); if (currentGroupId !== null) { if (settingsVisible && settingsFromActivities && settingsReturn) settingsReturn().catch(error=>showNotice(error.message)); else if (!onActivities || settingsVisible) openActivities(currentGroupId).catch(error=>showNotice(error.message)); } else chooseActivityGroup().catch(error=>showNotice(error.message)); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && me) refreshPending(); });
 window.addEventListener?.('focus', () => { if (me) refreshPending(); });

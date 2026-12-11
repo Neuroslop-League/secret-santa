@@ -6,6 +6,8 @@
 // compares them and fails when one language drifts.
 window.SANTAI18N = {
   ru: {
+    groupNavigation:'Разделы игры', groupOverview:'Обзор', activityOverview:'Обзор',
+    profileNav: 'Профиль', profileNavLong: 'Мой профиль', chooseProfileGroup: 'Выберите игру для профиля',
     chooseActivityGroup: 'Выберите команду для мини-игр', chooseActivityHint: 'Мини-игры и результаты доступны отдельно в каждой команде.',
     navigation:'Основная навигация', darkTheme:'Тёмная', lightTheme:'Светлая', gamesNav:'Игры', settingsNav:'Настройки', pendingActions:'Ожидают вашего ответа: {count}',
     tauntReview: 'Разбор ответов', yourChoice: 'Ваш ответ', correctChoice: 'Правильный ответ',
@@ -158,7 +160,7 @@ window.SANTAI18N = {
     invitedAccepted: 'Вы присоединились к игре.',
     inviteGone: 'Приглашение больше недействительно.',
     addMembers: 'Добавить участников',
-    addMembersHint: 'Введите @username или Telegram ID. Человек получит приглашение и присоединится, если согласится.',
+    addMembersHint: 'Введите числовой Telegram ID. Человек получит приглашение и присоединится, если согласится.',
     addMemberButton: 'Пригласить',
     memberInvited: 'Приглашение отправлено: {name}.',
     pendingInvites: 'Ожидают согласия',
@@ -168,6 +170,8 @@ window.SANTAI18N = {
     minigamesHint: 'Раунды проходят внутри этой игры и видны только её участникам.',
   },
   en: {
+    groupNavigation:'Game sections', groupOverview:'Overview', activityOverview:'Overview',
+    profileNav: 'Profile', profileNavLong: 'My profile', chooseProfileGroup: 'Choose a game for your profile',
     chooseActivityGroup: 'Choose a team for mini-games', chooseActivityHint: 'Mini-games and scores are separate for each team.',
     navigation:'Main navigation', darkTheme:'Dark', lightTheme:'Light', gamesNav:'Games', settingsNav:'Settings', pendingActions:'Awaiting your response: {count}',
     tauntReview: 'Answer review', yourChoice: 'Your answer', correctChoice: 'Correct answer',
@@ -320,7 +324,7 @@ window.SANTAI18N = {
     invitedAccepted: 'You joined the game.',
     inviteGone: 'This invitation is no longer valid.',
     addMembers: 'Add members',
-    addMembersHint: 'Give an @username or Telegram ID. They get an invitation and join if they agree.',
+    addMembersHint: 'Enter a numeric Telegram ID. They get an invitation and join if they agree.',
     addMemberButton: 'Invite',
     memberInvited: 'Invitation sent: {name}.',
     pendingInvites: 'Awaiting consent',

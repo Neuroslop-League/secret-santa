@@ -34,6 +34,7 @@ async function runSnow({ reducedMotion = false } = {}) {
       addEventListener: (type, fn) => { listeners[`window:${type}`] = fn; },
     },
     document: {
+      documentElement: {dataset: {theme: 'dark'}},
       hidden: false,
       getElementById: id => (id === 'snow' ? canvas : null),
       addEventListener: (type, fn) => { listeners[`document:${type}`] = fn; },
@@ -324,4 +325,14 @@ test('group profile survives settings then games and return to the group', async
   name.value='old'; wish.value='old'; scene.elements.set('profile-name',name); scene.elements.set('profile-wish',wish);
   vm.runInContext('restoreGroupDraft(42)',scene.context);
   assert.equal(name.value,'Fresh name'); assert.equal(wish.value,'Fresh wish');
+});
+
+test('snow changes colour with the theme and respects reduced motion after visibility changes', async () => {
+  const scene=await runSnow();
+  scene.step(1); assert.match(scene.calls.lastFill,/^rgba\(255,255,255,/);
+  scene.document.documentElement.dataset.theme='light';
+  scene.step(1); assert.match(scene.calls.lastFill,/^rgba\(86,119,98,/);
+  scene.reduced.matches=true; scene.listeners['media:change']();
+  scene.document.hidden=false; scene.listeners['document:visibilitychange']();
+  assert.equal(scene.step(1),false);
 });

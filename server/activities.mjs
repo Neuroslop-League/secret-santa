@@ -15,6 +15,19 @@ const bank = [
   {ru:'Прямоугольник имеет стороны 3 и 7. Найдите его площадь.',en:'A rectangle has sides 3 and 7. Find its area.',options:['10','20','21'],answer:2},
   {ru:'Поезд прошёл 180 км за 3 часа с постоянной скоростью. Найдите скорость в км/ч.',en:'A train travelled 180 km in 3 hours at constant speed. Find its speed in km/h.',options:['30','60','90'],answer:1},
   {ru:'Найдите среднее арифметическое чисел 2, 6 и 10.',en:'Find the arithmetic mean of 2, 6 and 10.',options:['4','6','9'],answer:1},
+  {ru:'Решите уравнение 2x + 5 = 19.',en:'Solve the equation 2x + 5 = 19.',options:['6','7','12'],answer:1},
+  {ru:'Найдите значение выражения (15 − 7) · 3.',en:'Find the value of (15 − 7) × 3.',options:['24','8','38'],answer:0},
+  {ru:'Найдите 25% от 240.',en:'Find 25% of 240.',options:['40','60','80'],answer:1},
+  {ru:'Сторона квадрата равна 5. Найдите его периметр.',en:'A square has side length 5. Find its perimeter.',options:['10','20','25'],answer:1},
+  {ru:'Найдите гипотенузу прямоугольного треугольника с катетами 3 и 4.',en:'Find the hypotenuse of a right triangle with legs 3 and 4.',options:['5','7','12'],answer:0},
+  {ru:'В классе 12 девочек и 8 мальчиков. Какова доля мальчиков?',en:'A class has 12 girls and 8 boys. What fraction of the class are boys?',options:['0,4','0,6','0,8'],answer:0},
+  {ru:'Найдите значение 2³ · 2².',en:'Find the value of 2³ × 2².',options:['16','32','64'],answer:1},
+  {ru:'Решите уравнение x/4 = 3.',en:'Solve the equation x/4 = 3.',options:['7','12','16'],answer:1},
+  {ru:'Вычислите √81 − 4.',en:'Calculate √81 − 4.',options:['5','7','77'],answer:0},
+  {ru:'Найдите медиану чисел 2, 4, 9, 10, 15.',en:'Find the median of 2, 4, 9, 10, 15.',options:['4','8','9'],answer:2},
+  {ru:'Товар стоит 1200 рублей. Сколько рублей составит скидка 10%?',en:'An item costs 1200 roubles. How many roubles is a 10% discount?',options:['12','120','1080'],answer:1},
+  {ru:'На карте в масштабе 1:100000 расстояние равно 2 см. Сколько это километров на местности?',en:'On a map with scale 1:100000 a distance is 2 cm. How many kilometres is that on the ground?',options:['0,2','2','20'],answer:1},
+  {ru:'Найдите площадь треугольника с основанием 8 и высотой 5.',en:'Find the area of a triangle with base 8 and height 5.',options:['13','20','40'],answer:1},
  ],
  [
   {ru:'История: в каком году началась Великая Отечественная война?',en:'History: in which year did the German invasion of the USSR begin?',options:['1939','1941','1945'],answer:1},
@@ -27,6 +40,18 @@ const bank = [
   {ru:'История: в каком веке произошло Крещение Руси в 988 году?',en:'History: in which century did the Christianisation of Rus take place in 988?',options:['IX','X','XI'],answer:1},
   {ru:'История: в каком году произошла Куликовская битва?',en:'History: in which year was the Battle of Kulikovo fought?',options:['1242','1380','1480'],answer:1},
   {ru:'История: в каком году Москва впервые упоминается в летописи?',en:'History: in which year was Moscow first mentioned in chronicles?',options:['1147','1240','1380'],answer:0},
+  {ru:'История: в каком году состоялось Ледовое побоище?',en:'History: in which year was the Battle on the Ice fought?',options:['1147','1242','1380'],answer:1},
+  {ru:'История: в каком году началась Первая мировая война?',en:'History: in which year did the First World War begin?',options:['1905','1914','1917'],answer:1},
+  {ru:'История: в каком году распался СССР?',en:'History: in which year did the Soviet Union dissolve?',options:['1985','1991','2000'],answer:1},
+  {ru:'История: кто был первым президентом Российской Федерации?',en:'History: who was the first president of the Russian Federation?',options:['Борис Ельцин','Владимир Ленин','Пётр I'],options_en:['Boris Yeltsin','Vladimir Lenin','Peter I'],answer:0},
+  {ru:'История: в каком году произошла Октябрьская революция?',en:'History: in which year did the October Revolution take place?',options:['1905','1917','1922'],answer:1},
+  {ru:'История: в каком веке произошла Куликовская битва?',en:'History: in which century was the Battle of Kulikovo fought?',options:['XIII','XIV','XV'],answer:1},
+  {ru:'История: в каком году была принята действующая Конституция Российской Федерации?',en:'History: in which year was the current Constitution of the Russian Federation adopted?',options:['1991','1993','2000'],answer:1},
+  {ru:'История: кто командовал русской армией в Бородинском сражении?',en:'History: who commanded the Russian army at the Battle of Borodino?',options:['Михаил Кутузов','Александр Невский','Пётр I'],options_en:['Mikhail Kutuzov','Alexander Nevsky','Peter I'],answer:0},
+  {ru:'История: в каком году был основан Санкт-Петербург?',en:'History: in which year was Saint Petersburg founded?',options:['1613','1703','1812'],answer:1},
+  {ru:'История: в каком году произошло восстание декабристов?',en:'History: in which year did the Decembrist revolt occur?',options:['1812','1825','1861'],answer:1},
+  {ru:'История: в каком веке произошёл первый полёт человека в космос?',en:'History: in which century did the first human spaceflight take place?',options:['XIX','XX','XXI'],answer:1},
+  {ru:'История: кто был первым человеком, совершившим полёт в космос?',en:'History: who was the first human to fly into space?',options:['Нил Армстронг','Юрий Гагарин','Алексей Леонов'],options_en:['Neil Armstrong','Yuri Gagarin','Alexei Leonov'],answer:1},
  ],
  [
   {ru:'Физика: тело движется со скоростью 5 м/с в течение 4 с. Найдите путь в метрах.',en:'Physics: an object travels at 5 m/s for 4 s. Find the distance in metres.',options:['9','20','1,25'],answer:1},
@@ -39,11 +64,24 @@ const bank = [
   {ru:'Физика: за 4 с через проводник прошёл заряд 8 Кл. Найдите силу тока в амперах.',en:'Physics: a charge of 8 C passes through a conductor in 4 s. Find the current in amperes.',options:['0,5','2','32'],answer:1},
   {ru:'Физика: тело массой 2 кг занимает объём 0,001 м³. Найдите плотность в кг/м³.',en:'Physics: a 2 kg body occupies 0.001 m³. Find its density in kg/m³.',options:['200','2000','20000'],answer:1},
   {ru:'Физика: частота колебаний 5 Гц. Найдите период в секундах.',en:'Physics: the frequency of oscillation is 5 Hz. Find the period in seconds.',options:['0,2','5','25'],answer:0},
+  {ru:'Физика: тело движется со скоростью 4 м/с в течение 3 с. Какой путь в метрах оно проходит?',en:'Physics: an object travels at 4 m/s for 3 s. How many metres does it travel?',options:['7','12','16'],answer:1},
+  {ru:'Физика: равнодействующая сил 12 Н действует на тело массой 3 кг. Найдите ускорение в м/с².',en:'Physics: a net force of 12 N acts on a 3 kg body. Find acceleration in m/s².',options:['4','9','36'],answer:0},
+  {ru:'Физика: напряжение 18 В, сопротивление 6 Ом. Найдите силу тока в амперах.',en:'Physics: voltage is 18 V and resistance is 6 Ω. Find current in amperes.',options:['3','12','108'],answer:0},
+  {ru:'Физика: ток 0,5 А течёт 10 с. Найдите заряд в кулонах.',en:'Physics: a current of 0.5 A flows for 10 s. Find the charge in coulombs.',options:['0,05','5','20'],answer:1},
+  {ru:'Физика: мощность прибора 100 Вт. Сколько джоулей энергии он потребляет за 2 с?',en:'Physics: a device has a power of 100 W. How many joules does it consume in 2 s?',options:['50','102','200'],answer:2},
+  {ru:'Физика: тело массой 2 кг движется со скоростью 3 м/с. Найдите его импульс в кг·м/с.',en:'Physics: a 2 kg body moves at 3 m/s. Find its momentum in kg·m/s.',options:['1,5','5','6'],answer:2},
+  {ru:'Физика: пружину с жёсткостью 100 Н/м растянули на 0,02 м. Найдите модуль силы упругости в ньютонах.',en:'Physics: a spring with stiffness 100 N/m is stretched by 0.02 m. Find the magnitude of the spring force in newtons.',options:['2','20','200'],answer:0},
+  {ru:'Физика: колебание длится 0,5 с. Найдите частоту в герцах.',en:'Physics: one oscillation takes 0.5 s. Find the frequency in hertz.',options:['0,5','2','5'],answer:1},
+  {ru:'Физика: температура изменилась от 15 °C до 23 °C. На сколько градусов она выросла?',en:'Physics: temperature changed from 15 °C to 23 °C. By how many degrees did it rise?',options:['8','15','38'],answer:0},
+  {ru:'Физика: давление 100 Па действует на площадь 2 м². Найдите силу в ньютонах.',en:'Physics: a pressure of 100 Pa acts over an area of 2 m². Find the force in newtons.',options:['50','102','200'],answer:2},
+  {ru:'Физика: сколько секунд в двух минутах?',en:'Physics: how many seconds are in two minutes?',options:['60','120','200'],answer:1},
+  {ru:'Физика: тело массой 4 кг занимает объём 0,002 м³. Найдите плотность в кг/м³.',en:'Physics: a 4 kg body occupies 0.002 m³. Find its density in kg/m³.',options:['200','2000','8000'],answer:1},
  ],
 ];
+export const questionBankSizes = Object.freeze(bank.map(subject => subject.length));
 const templates = {
-  ru:['На тебя высыпали ведро снега! Защити свою честь.','Твою ёлку украсили сосульками вверх ногами!','В твои варежки спрятали снежки!','На твою шапку приземлился сугроб!','Твой подарок заколдовали снежным заклинанием!','Твою тропинку завалили мандаринами!'],
-  en:['A bucket of snow has been tipped over you! Defend your honour.','Your tree has been decorated with upside-down icicles!','Snowballs were hidden in your mittens!','A snowdrift landed on your hat!','A snow spell has been cast on your present!','Your path has been covered in tangerines!'],
+  ru:['На тебя высыпали ведро снега! Защити свою честь.','Твою ёлку украсили сосульками вверх ногами!','В твои варежки спрятали снежки!','На твою шапку приземлился сугроб!','Твой подарок заколдовали снежным заклинанием!','Твою тропинку завалили мандаринами!','Кажется, кто-то перепутал твой подарок с сугробом. Поправим?','Снеговик утверждает, что эта загадка тебе не по зубам. Докажешь обратное?','Твоя ёлка подозрительно уверена в себе. Проверим её знатока?','Мандарины требуют реванша за прошлый Новый год!','На твою шапку выдали ордер на снежный обыск.','Снежинка вызывает тебя на дуэль знаний. Без права прятаться за сугроб!','Твой Санта спрятал подсказку за тремя вопросами. Осмелишься?','Кто-то посчитал твой снег слишком тёплым. Пора ответить!','До твоего подарка добралась комиссия по проверке смекалки.','Твой снеговик поставил на кон свою морковку. Не подведи!'],
+  en:['A bucket of snow has been tipped over you! Defend your honour.','Your tree has been decorated with upside-down icicles!','Snowballs were hidden in your mittens!','A snowdrift landed on your hat!','A snow spell has been cast on your present!','Your path has been covered in tangerines!','Someone mistook your present for a snowdrift. Shall we fix that?','The snowman says this puzzle is beyond you. Prove him wrong?','Your tree looks suspiciously confident. Shall we test its expert?','The tangerines demand a rematch for last New Year!','A warrant has been issued to search your hat for snow.','A snowflake challenges you to a battle of wits. No hiding behind a snowdrift!','Your Santa hid a clue behind three questions. Dare to try?','Someone said your snow is too warm. Time to respond!','Your present faces the official quick-thinking inspection.','Your snowman has wagered his carrot. Do not let him down!'],
 };
 const thresholds = [0,5,15,30,50];
 const levelFor = balance => thresholds.filter(n=>balance>=n).length;
@@ -73,7 +111,7 @@ export function createActivities({db,q,all,run}) {
       group,user,user,group,user,user).map(x=>({...x,data:JSON.parse(x.data)}));
     return {balance:a.balance,tree_level:a.tree_level,next_tree_cost:thresholds[a.tree_level]??null,leaderboard,taunt_templates:templates[lang].map((t,id)=>({id,text:t})),
       riddles:rows.filter(x=>x.kind==='riddle').map(x=>({id:x.id,from_id:x.from_id,to_id:x.to_id,question:x.data.question,status:x.status,attempts_left:x.data.attempts_left})),
-      taunts:rows.filter(x=>x.kind==='taunt').map(x=>({id:x.id,from_id:x.from_id,to_id:x.to_id,text:templates[lang][x.data.template],status:x.status,questions:x.to_id===user && x.status==='pending'?x.data.question_ids.map((index,subject)=>({question:bank[subject][index][lang],options:bank[subject][index].options.map(option=>lang==='en'?option.replace(',','.'):option)})):null,results:x.to_id===user && Array.isArray(x.data.selected_answers) && Array.isArray(x.data.question_ids)?x.data.question_ids.map((index,subject)=>({question:bank[subject][index][lang],options:bank[subject][index].options.map(option=>lang==='en'?option.replace(',','.'):option),selected:x.data.selected_answers[subject],correct:bank[subject][index].answer})):null})),
+      taunts:rows.filter(x=>x.kind==='taunt').map(x=>({id:x.id,from_id:x.from_id,to_id:x.to_id,text:templates[lang][x.data.template],status:x.status,questions:x.to_id===user && x.status==='pending'?x.data.question_ids.map((index,subject)=>({question:bank[subject][index][lang],options:(lang==='en' && bank[subject][index].options_en || bank[subject][index].options).map(option=>lang==='en'?option.replace(',','.'):option)})):null,results:x.to_id===user && Array.isArray(x.data.selected_answers) && Array.isArray(x.data.question_ids)?x.data.question_ids.map((index,subject)=>({question:bank[subject][index][lang],options:(lang==='en' && bank[subject][index].options_en || bank[subject][index].options).map(option=>lang==='en'?option.replace(',','.'):option),selected:x.data.selected_answers[subject],correct:bank[subject][index].answer})):null})),
       fights:rows.filter(x=>x.kind==='fight').map(x=>({id:x.id,from_id:x.from_id,to_id:x.to_id,status:x.status,phase:x.data.phase||null,turn_id:x.data.turn_id||null,from_hits:x.data.from_hits,to_hits:x.data.to_hits,winner_id:x.data.winner_id||null,last_move:x.data.last_move||null}))};
   }
   function act(group,user,input,locale='ru') {
