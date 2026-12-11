@@ -5,6 +5,7 @@ FROM node:24-alpine
 WORKDIR /app
 ENV NODE_ENV=production \
     PORT=3000 \
+    HOST=0.0.0.0 \
     DATABASE_PATH=/data/santa.sqlite \
     BOT_POLLING=true
 

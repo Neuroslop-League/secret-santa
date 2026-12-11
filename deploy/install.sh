@@ -28,7 +28,8 @@ DATA_DIR=/opt/secret-santa/data
 BACKUP_DIR=/var/backups/secret-santa
 SERVICE_USER=secret-santa
 SERVICE_NAME=secret-santa
-APP_PORT=3000
+# 0 = pick a free port automatically; a re-run keeps the port already in use.
+APP_PORT=0
 # Absolute path of the Node.js 24+ interpreter, pinned into the systemd unit.
 NODE_BIN=
 DOMAIN=''
@@ -79,7 +80,7 @@ Layout options:
   --app-dir <path>        Code directory       (default /opt/secret-santa/app)
   --data-dir <path>       SQLite directory     (default /opt/secret-santa/data)
   --backup-dir <path>     Backup directory     (default /var/backups/secret-santa)
-  --port <n>              Local listen port    (default 3000)
+  --port <n>              Local port (default: a random free one)
   --service-user <name>   System user          (default secret-santa)
 
 Behaviour:
@@ -164,7 +165,20 @@ BOT_USERNAME=${BOT_USERNAME#@}
 case $BOT_USERNAME in *[!A-Za-z0-9_]*) die "BOT_USERNAME may only contain letters, digits and _: $BOT_USERNAME" ;; esac
 case $DOMAIN in *[!A-Za-z0-9.-]*) die "Domain contains invalid characters: $DOMAIN" ;; esac
 case $APP_PORT in ''|*[!0-9]*) die "--port must be a number, got '$APP_PORT'" ;; esac
-[ "$APP_PORT" -ge 1 ] && [ "$APP_PORT" -le 65535 ] || die "Invalid --port: $APP_PORT"
+[ "$APP_PORT" -ge 0 ] && [ "$APP_PORT" -le 65535 ] || die "Invalid --port: $APP_PORT"
+if [ "$APP_PORT" = 0 ]; then
+  # Keep the port a previous install left in the env file: changing it would
+  # break a running service for no reason.
+  existing_port=$(env_file_get PORT "$ENV_FILE" 2>/dev/null || true)
+  case $existing_port in ''|*[!0-9]*) existing_port='' ;; esac
+  if [ -n "$existing_port" ] && [ "$existing_port" -ge 1 ] && port_is_free "$existing_port"; then
+    APP_PORT=$existing_port
+    log "Сохраняю занятый ранее порт $APP_PORT."
+  else
+    APP_PORT=$(pick_free_port) || die 'Не удалось найти свободный порт. Задайте его явно через --port.'
+    log "Выбран свободный порт: $APP_PORT"
+  fi
+fi
 case $TLS_MODE in auto|letsencrypt|acme-webroot|manual|none) ;; *) die "--tls must be auto, letsencrypt, acme-webroot, manual or none" ;; esac
 if [ "$TLS_MODE" = manual ] && { [ -z "$CERT" ] || [ -z "$KEY" ]; }; then
   die '--tls manual needs --cert and --key.'
@@ -514,11 +528,20 @@ else
     systemctl enable --now nginx
     reload_or_start_nginx
     log "nginx настроен: $( [ "$TLS_MODE" = none ] && echo http || echo https )://$DOMAIN → $UPSTREAM"
+    if [ "$DRY_RUN" = 1 ]; then
+      log '[dry-run] открыл бы 80/443 в UFW, если он включён'
+    else
+      open_firewall_ports
+    fi
     if [ "$TLS_MODE" != none ] && command -v certbot >/dev/null; then
       systemctl enable --now certbot.timer 2>/dev/null || true
       log 'Автопродление сертификата: certbot.timer'
     fi
   fi
+fi
+
+if [ "$SKIP_NGINX" = 0 ] && [ "$DRY_RUN" = 0 ]; then
+  warn "Если сайт не открывается снаружи, проверьте firewall провайдера (Security Group / Cloud Firewall): он должен пропускать 80 и 443. UFW настраивается автоматически, но облачный фильтр — нет."
 fi
 
 # --- 9. Auto-update, backup, deploy key --------------------------------------

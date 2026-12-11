@@ -235,5 +235,41 @@ else
   bad 'install.sh does not check for a shadowing node binary'
 fi
 
+step 'random port and firewall'
+# A fixed 3000 collides with whatever else a VPS already runs, so the default is
+# now a random free port that survives reinstalls.
+if grep -q '^APP_PORT=0$' deploy/install.sh; then
+  ok 'default port is chosen automatically'
+else
+  bad 'APP_PORT is still hardcoded'
+fi
+if bash -c '. deploy/lib.sh; p=$(pick_free_port) && [ "$p" -ge 20000 ] && [ "$p" -le 30000 ]'; then
+  ok 'pick_free_port returns a port in the ephemeral range'
+else
+  bad 'pick_free_port failed or returned an unexpected port'
+fi
+if bash -c '. deploy/lib.sh; port_is_free 1' && \
+   ! bash -c '. deploy/lib.sh; port_is_free 22'; then
+  ok 'port_is_free tells a busy port from a free one'
+else
+  bad 'port_is_free gives wrong answers'
+fi
+if grep -q 'open_firewall_ports' deploy/lib.sh && grep -q 'open_firewall_ports$' deploy/install.sh; then
+  ok 'installer opens 80/443 in ufw'
+else
+  bad 'installer does not touch ufw'
+fi
+# The app must not be reachable from outside: only nginx faces the network.
+if grep -q "process.env.HOST || '127.0.0.1'" server/index.mjs; then
+  ok 'app binds loopback by default'
+else
+  bad 'app still listens on 0.0.0.0'
+fi
+if grep -q '^    HOST=0.0.0.0' Dockerfile; then
+  ok 'container image still binds 0.0.0.0'
+else
+  bad 'container image would break with a loopback bind'
+fi
+
 if [ "$fail" -eq 0 ]; then printf '\nAll deployment checks passed.\n'; else printf '\nSome checks failed.\n'; fi
 exit "$fail"

@@ -42,7 +42,7 @@ Telegram ── t.me/<бот>?startapp=… ──▶ мини-приложени
                                         ▼
                               Node.js 24 + SQLite ──▶ Telegram Bot API
                                         ▲
-                              nginx (TLS) 127.0.0.1:3000
+                              nginx (TLS) 127.0.0.1:<свободный порт>
 ```
 
 ## Что есть в репозитории
