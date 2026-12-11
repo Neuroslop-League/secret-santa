@@ -64,6 +64,19 @@ CREATE TABLE IF NOT EXISTS minigame_players(
   joined_at INTEGER NOT NULL,
   PRIMARY KEY(round_id,user_id)
 );
+-- Pending invitations: an organiser names somebody, and that person becomes a
+-- member only after pressing "Accept". Keeping them in a table (and not just in
+-- memory) means a restart never loses an outstanding invitation.
+CREATE TABLE IF NOT EXISTS invites(
+  id INTEGER PRIMARY KEY,
+  group_id INTEGER NOT NULL REFERENCES groups(id),
+  inviter_id INTEGER NOT NULL REFERENCES users(id),
+  invitee_id INTEGER NOT NULL REFERENCES users(id),
+  created_at INTEGER NOT NULL,
+  UNIQUE(group_id, invitee_id)
+);
+CREATE INDEX IF NOT EXISTS invites_invitee ON invites(invitee_id);
+CREATE INDEX IF NOT EXISTS invites_group ON invites(group_id);
 CREATE INDEX IF NOT EXISTS members_user ON members(user_id);
 CREATE INDEX IF NOT EXISTS minigame_rounds_group ON minigame_rounds(group_id);
 CREATE INDEX IF NOT EXISTS minigame_players_user ON minigame_players(user_id);
@@ -73,6 +86,10 @@ CREATE INDEX IF NOT EXISTS exclusions_group ON exclusions(group_id);`;
 // Columns introduced after the first release: [name, DDL].
 const ADDED_COLUMNS = [
   ['users', 'language', 'TEXT'],
+  // A game may be started from a Telegram chat; it then accepts members of that
+  // chat only. NULL means the game lives in private chats / the Mini App.
+  ['groups', 'chat_id', 'INTEGER'],
+  ['groups', 'chat_title', 'TEXT'],
   ['groups', 'budget', "TEXT NOT NULL DEFAULT ''"],
   ['groups', 'deadline_at', 'INTEGER'],
   ['groups', 'drawn_at', 'INTEGER'],

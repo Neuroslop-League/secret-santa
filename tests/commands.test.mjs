@@ -294,3 +294,54 @@ test('a mixed-language game notifies each member in their own language', () => {
   assert.match(byChat.get(ivan.id), /Новый год/);
   assert.match(byChat.get(owner.id), /Новый год/, 'the game name is quoted, not translated');
 });
+
+test('/add invites a known person, who joins only after Accept', () => {
+  const olga = actor(201, 'Olga', 'olga');
+  const petr = actor(202, 'Petr', 'petr');
+  say(olga, '/new');
+  const made = say(olga, 'Офис');
+  const gameId = made.game;
+
+  // Unknown @username: explain instead of failing silently.
+  assert.match(say(olga, '/add @nobody').text, /Не нашёл такого человека/);
+  // The invitee gets a personal message with Accept / Decline.
+  sent.length = 0;
+  assert.match(say(olga, '/add @petr').text, /Приглашение отправлено/);
+  const invitation = sent.find(message => message.chatId === petr.id);
+  assert.ok(invitation, 'the invitee is notified');
+  assert.match(invitation.text, /Вас приглашают в игру «Офис»/);
+  assert.deepEqual(invitation.keyboard[0].map(button => button.callback_data), [`ia:${gameId}`, `id:${gameId}`]);
+  assert.equal(memberOfSafe(gameId, petr.id), false, 'still not a member');
+
+  // The organiser can see who is pending.
+  assert.match(say(olga, '/invites').text, /Petr/);
+
+  const joined = press(petr, `ia:${gameId}`);
+  assert.match(joined.text, /Вы присоединились к игре «Офис»/);
+  assert.equal(memberOfSafe(gameId, petr.id), true);
+  // A second press is harmless and explains itself.
+  assert.match(press(petr, `ia:${gameId}`).text, /больше недействительно/);
+});
+
+test('an invitation can be declined, and only the organiser may invite', () => {
+  const rita = actor(203, 'Rita', 'rita');
+  const sem = actor(204, 'Sem', 'sem');
+  const third = actor(205, 'Third', 'third');
+  say(rita, '/new');
+  const made = say(rita, 'Двор');
+  const gameId = made.game;
+
+  say(rita, `/add @sem`);
+  assert.equal(press(sem, `id:${gameId}`).text, 'Приглашение в игру «Двор» отклонено.');
+  assert.equal(memberOfSafe(gameId, sem.id), false);
+  assert.deepEqual(all('SELECT * FROM invites WHERE group_id=?', gameId), []);
+
+  // A non-owner cannot invite anybody.
+  say(third, `/join ${game(gameId).invite_token}`);
+  assert.match(say(third, '/add @sem').text, /только организатор/);
+  // /add is refused after the draw as well.
+  say(rita, '/add @sem');
+  press(sem, `ia:${gameId}`);
+  say(rita, '/draw');
+  assert.match(say(rita, '/add @third').text, /уже началась/);
+});

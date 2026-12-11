@@ -6,6 +6,7 @@ import { openDatabase } from './db.mjs';
 import { createDomain, escapeHtml } from './domain.mjs';
 import { createCommands, botCommands } from './commands.mjs';
 import { createMiniGames } from './minigames.mjs';
+import { createChatbot, parseGroupCommand } from './groupchat.mjs';
 import { translator, resolveLocale, translate, LOCALES } from './i18n.mjs';
 import { startReminderTimer } from './reminders.mjs';
 
@@ -205,6 +206,26 @@ async function handleApi(req, res, path) {
     if (!LOCALES.includes(wanted)) throw error(400, 'api.invalidData');
     domain.setLocale(uid, wanted);
     out = { language: wanted };
+  } else if (path === '/api/invites' && req.method === 'GET') {
+    // Invitations addressed to me, wherever they were issued.
+    out = {
+      invites: domain.invitesFor(uid).map(row => ({
+        game_id: row.group_id,
+        name: row.group_name,
+        organiser: row.inviter_name,
+        organiser_username: row.inviter_username,
+        started: !!row.group_started,
+        created_at: row.created_at,
+      })),
+    };
+  } else if (path === '/api/invites/accept' && req.method === 'POST') {
+    if (!Number.isSafeInteger(body.game_id)) throw error(400, 'api.invalidData');
+    const result = wrap(() => domain.acceptInvite(body.game_id, uid, u.first_name.slice(0, 80)));
+    out = view(domain.groupFor(result.game.id, uid));
+  } else if (path === '/api/invites/decline' && req.method === 'POST') {
+    if (!Number.isSafeInteger(body.game_id)) throw error(400, 'api.invalidData');
+    wrap(() => domain.declineInvite(body.game_id, uid));
+    out = { declined: true, game_id: body.game_id };
   } else if (path === '/api/minigames' && req.method === 'GET') {
     // What the Mini App can offer; empty until a game module is registered.
     out = { games: minigames.list() };
@@ -215,8 +236,7 @@ async function handleApi(req, res, path) {
     const { game } = wrap(() => domain.joinByToken(uid, u.first_name.slice(0, 80), string(body.token, 64, true)));
     out = view(domain.groupFor(game.id, uid));
   } else {
-    const m = path.match(/^\/api\/groups\/(\d+)(?:\/(me|draw|redraw|leave|kick|details|remind|exclude|minigames))?(?:\/(\d+)(?:\/(join|start|finish|act))?)?$/);
-    if (!m) throw error(404, 'api.notFound');
+    const m = path.match(/^\/api\/groups\/(\d+)(?:\/(me|draw|redraw|leave|kick|details|remind|exclude|minigames|invite|invites))?(?:\/(\d+)(?:\/(join|start|finish|act))?)?$/);
     if (!m) throw error(404, 'api.notFound');
     const id = Number(m[1]);
     const game = wrap(() => domain.groupFor(id, uid));
@@ -287,6 +307,21 @@ async function handleApi(req, res, path) {
         })).catch(() => {});
       }
       out = { ...view(domain.groupFor(id, uid)), reminded: missing.length };
+    } else if (action === 'invites' && req.method === 'GET') {
+      // Pending invitations for this game, with names to show in the app.
+      wrap(() => { if (game.owner_id !== uid) throw error(403, 'errors.ownerOnly'); });
+      out = {
+        game_id: id,
+        invites: domain.all(
+          'SELECT i.invitee_id, u.first_name, u.username FROM invites i JOIN users u ON u.id=i.invitee_id WHERE i.group_id=? ORDER BY i.created_at',
+          id,
+        ).map(row => ({ user_id: row.invitee_id, name: row.first_name, username: row.username })),
+      };
+    } else if (action === 'invite' && req.method === 'POST') {
+      // The organiser names a person; they join only after accepting.
+      if (!Number.isSafeInteger(body.user_id)) throw error(400, 'api.memberIdRequired');
+      wrap(() => domain.inviteMember(id, uid, body.user_id));
+      out = view(domain.groupFor(id, uid));
     } else if (action === 'minigames' && req.method === 'GET') {
       // Rounds are local to this game and visible only to its members.
       out = { games: minigames.list(), rounds: minigames.roundsOf(id, uid) };
@@ -397,6 +432,14 @@ server.listen(Number(process.env.PORT || 3000), '0.0.0.0', () => console.log(tra
 
 // --- Bot --------------------------------------------------------------------
 const commands = createCommands({ domain, botUsername, notify });
+// Group chats get their own, deliberately narrow command layer.
+const chatbot = createChatbot({
+  domain,
+  botUsername,
+  notify,
+  localeOf: from => resolveLocale(domain.localeOf(from.id), from.language_code),
+  userOf: from => { const user = botUser(from); return { id: user.id, name: user.name }; },
+});
 
 // Bot rate limit (commands and button presses alike).
 const BOT_LIMIT = { max: Number(process.env.BOT_RATE_LIMIT || 20), windowMs: 60000 };
@@ -447,14 +490,27 @@ async function handleUpdate(update) {
   const message = update.message;
   const from = message?.from;
   if (!from || typeof message.text !== 'string') return;
-  // Games are personal: in groups and channels the bot stays silent so that a
-  // recipient is never revealed to the whole chat.
-  if (message.chat?.type !== 'private') return;
+  const chat = message.chat || {};
+  const inGroup = chat.type === 'group' || chat.type === 'supergroup';
+
   const isCommand = message.text.trimStart().startsWith('/');
   if (isCommand && botRateLimited(from.id)) {
     await notify(from.id, translate(botLocale(from), 'api.botCommandRateLimited')).catch(() => {});
     return;
   }
+
+  // Group chats are supported, but only for the things that are safe in public:
+  // creating a game, seeing who is in it, inviting and drawing. Recipients,
+  // wishes and personal settings are answered in a private chat instead, so a
+  // draw never reveals anybody's present to the whole group.
+  if (inGroup) {
+    const { command, args } = parseGroupCommand(message.text);
+    const reply = await chatbot.handle({ command, args, from, chat, text: message.text });
+    if (reply) await notify(chat.id, reply.text, reply.keyboard, { label: 'group' }).catch(() => {});
+    return;
+  }
+  if (chat.type !== 'private') return;
+
   const result = commands.handleText(botUser(from), message.text);
   if (result) await sendResult(from.id, result);
   else if (!isCommand) await notify(from.id, translate(botLocale(from), 'bot.notUnderstood')).catch(() => {});

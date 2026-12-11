@@ -327,3 +327,67 @@ test('mini-games are exposed per game and stay empty while none is installed', a
   const [wrongStep] = await api(`/groups/${id}/minigames/999/fly`, 70, 'POST', {});
   assert.equal(wrongStep, 404);
 });
+
+test('invitations go through the API, and accepting joins the game', async () => {
+  // Fresh ids: the rate-limit test above exhausts user 90's mutation budget.
+  const [, created] = await api('/groups', 120, 'POST', { name: 'Invites' });
+  const id = created.id;
+  // The invitee must be known to the bot: create their user row via /api/me.
+  await api('/me', 121);
+
+  // A non-member gets "not found" rather than "forbidden": the API never
+  // confirms that a game exists to somebody outside it.
+  await api('/me', 124);
+  const [denied] = await api(`/groups/${id}/invite`, 124, 'POST', { user_id: 122 });
+  assert.equal(denied, 404);
+
+  // An unknown id cannot be invited: Telegram would not deliver the message.
+  const [unknown, unknownBody] = await api(`/groups/${id}/invite`, 120, 'POST', { user_id: 999999 });
+  assert.equal(unknown, 404);
+  assert.equal(unknownBody.code, 'errors.inviteeUnknown');
+
+  const [invited] = await api(`/groups/${id}/invite`, 120, 'POST', { user_id: 121 });
+  assert.equal(invited, 200);
+
+  // The invitee sees it and joins with one call.
+  const [listStatus, list] = await api('/invites', 121);
+  assert.equal(listStatus, 200);
+  assert.equal(list.invites.length, 1);
+  assert.equal(list.invites[0].game_id, id);
+  assert.equal(list.invites[0].name, 'Invites');
+  assert.equal(list.invites[0].organiser, 'User 120');
+
+  const [accepted, joined] = await api('/invites/accept', 121, 'POST', { game_id: id });
+  assert.equal(accepted, 200);
+  assert.ok(joined.members.some(member => member.id === 121), 'now a member');
+  assert.equal(joined.is_owner, false);
+
+  // The invitation is consumed: accepting again is a 404.
+  const [twice, twiceBody] = await api('/invites/accept', 121, 'POST', { game_id: id });
+  assert.equal(twice, 404);
+  assert.equal(twiceBody.code, 'errors.inviteNotFound');
+});
+
+test('declining and listing pending invitations works through the API', async () => {
+  const [, created] = await api('/groups', 130, 'POST', { name: 'Decline me' });
+  const id = created.id;
+  await api('/me', 131);
+  await api(`/groups/${id}/invite`, 130, 'POST', { user_id: 131 });
+
+  const [pendingStatus, pending] = await api(`/groups/${id}/invites`, 130);
+  assert.equal(pendingStatus, 200);
+  assert.deepEqual(pending.invites.map(row => row.user_id), [131]);
+
+  // A non-member cannot read the pending list at all.
+  const [forbidden] = await api(`/groups/${id}/invites`, 131);
+  assert.equal(forbidden, 404);
+
+  const [declined] = await api('/invites/decline', 131, 'POST', { game_id: id });
+  assert.equal(declined, 200);
+  const [afterStatus, after] = await api(`/groups/${id}/invites`, 130);
+  assert.equal(afterStatus, 200);
+  assert.deepEqual(after.invites, []);
+  // And the person is still not a member.
+  const [gameStatus] = await api(`/groups/${id}`, 131);
+  assert.equal(gameStatus, 404);
+});

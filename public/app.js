@@ -107,12 +107,35 @@ const on = (id, event, fn) => document.getElementById(id)?.addEventListener(even
 async function home() {
   showNotice('');
   root.innerHTML = `<div class="loading">${t('loading')}</div>`;
-  const groups = await api('/groups');
+  const [groups, inviteBox] = await Promise.all([
+    api('/groups'),
+    api('/invites').catch(() => ({ invites: [] })),
+  ]);
+  const invites = (inviteBox.invites || []).filter(invite => !invite.started);
+  const inviteCards = invites.map(invite => `<div class="card invite" data-invite="${esc(invite.game_id)}">
+      <div><strong>${esc(t('invitedBy', { name: invite.name }))}</strong>
+      <small class="muted">${esc(t('invitedByHint', { organiser: invite.organiser || '' }))}</small></div>
+      <div class="actions-inline">
+        <button class="button small" data-accept="${esc(invite.game_id)}">${t('accept')}</button>
+        <button class="button secondary small" data-decline="${esc(invite.game_id)}">${t('decline')}</button>
+      </div>
+    </div>`).join('');
   root.innerHTML = `<section class="hero"><div class="eyebrow">${t('heroEyebrow')}</div><h1>${t('heroTitle')}</h1><p>${t('heroText')}</p></section>
+    ${invites.length ? `<div class="section-head"><h2>${t('invites')}</h2><span class="muted">${invites.length}</span></div>${inviteCards}` : ''}
     <div class="section-head"><h2>${t('yourGames')}</h2><span class="muted">${groups.length}</span></div>
     ${groups.length ? groups.map(g => `<button class="card game-card" data-group="${esc(g.id)}"><span class="game-icon">✧</span><span><strong>${esc(g.name)}</strong><small>${g.started ? t('statusDrawn') : t('statusCollecting')}</small></span><span class="arrow">›</span></button>`).join('') : `<div class="card empty">${t('emptyGames')}</div>`}
     <button id="create-open" class="button full">${t('createGame')}</button>`;
   root.querySelectorAll('[data-group]').forEach(button => button.addEventListener('click', () => openGroup(button.dataset.group).catch(async error => { await home(); showNotice(error.message); })));
+  root.querySelectorAll('[data-accept]').forEach(button => button.addEventListener('click', () => action(button, async () => {
+    const game = await api('/invites/accept', 'POST', { game_id: Number(button.dataset.accept) });
+    await openGroup(game.id);
+    showNotice(t('invitedAccepted'));
+  })));
+  root.querySelectorAll('[data-decline]').forEach(button => button.addEventListener('click', () => action(button, async () => {
+    await api('/invites/decline', 'POST', { game_id: Number(button.dataset.decline) });
+    await home();
+    showNotice(t('invitedDeclined'));
+  })));
   on('create-open', 'click', createForm);
 }
 
@@ -153,6 +176,10 @@ async function openGroup(id) {
   root.innerHTML = `<div class="loading">${t('opening')}</div>`;
   const g = await api('/groups/' + encodeURIComponent(id));
   const roundsPromise = api('/groups/' + encodeURIComponent(id) + '/minigames').then(r => r.rounds || []).catch(() => []);
+  // Pending invitations are owner-only; a member who is not the owner gets 403.
+  const invitesPromise = g.is_owner && !g.started
+    ? api('/groups/' + encodeURIComponent(id) + '/invites').then(r => r.invites || []).catch(() => [])
+    : Promise.resolve([]);
   const self = g.members.find(m => String(m.id) === String(me.id));
   const filled = g.members.filter(m => (m.wish || '').trim()).length;
   const pairs = (g.exclusions || []).map(({ user_id, excluded_user_id }) => ({
@@ -168,6 +195,7 @@ async function openGroup(id) {
   <section class="card"><div class="section-head" style="margin:0 0 10px"><h2>${t('members')}</h2><span class="muted">${g.members.length}</span></div>${g.members.map(m => memberRow(m, g)).join('')}</section>
   <section class="card"><div class="section-head" style="margin:0 0 14px"><h2>${t('aboutYou')}</h2></div><form id="profile" class="form-stack"><div class="field"><label for="profile-name">${t('nameInGame')}</label><input id="profile-name" maxlength="80" required value="${esc(self?.name || '')}" placeholder="${t('howToCall')}"></div><div class="field"><label for="profile-wish">${t('giftWish')}</label><textarea id="profile-wish" maxlength="1000" placeholder="${t('wishPlaceholder')}">${esc(self?.wish || '')}</textarea><p class="hint">${t('wishHint')}</p></div><button class="button secondary full" type="submit">${t('save')}</button></form></section>
   ${!g.started && g.is_owner ? `<section class="card"><h2>${t('excludedPairs')}</h2><p class="muted">${t('excludedPairsHint')}</p>${pairs.length ? `<div class="pairs">${pairs.map(pair => `<span class="pair">${esc(pair.a.name)} ⇄ ${esc(pair.b.name)}<button data-unexclude="${esc(pair.b.id)}" title="${t('excludeMember')}">×</button></span>`).join('')}</div>` : ''}<form id="pair" class="stack"><div class="field"><label for="pair-user">${t('member')}</label><select id="pair-user" class="field">${g.members.filter(m => String(m.id) !== String(me.id)).map(m => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('')}</select></div><button class="button secondary full" type="submit">${t('doNotGiftEachOther')}</button></form></section>` : ''}
+  ${!g.started && g.is_owner ? `<section class="card" id="add-members"><h2>${t('addMembers')}</h2><p class="muted">${t('addMembersHint')}</p><form id="add-member" class="stack"><div class="field"><label for="add-target">@username</label><input id="add-target" placeholder="@username" maxlength="64"></div><button class="button secondary full" type="submit">${t('addMemberButton')}</button></form><div id="pending-invites"></div></section>` : ''}
   ${!g.started ? `<section class="card"><h2>${t('inviteFriends')}</h2><p class="muted">${t('inviteHint')}</p><div class="actions"><button id="invite" class="button secondary full">${t('shareInvite')}</button>${g.is_owner ? `<button id="draw" class="button full">${t('runDraw')}</button><p class="hint">${t('drawHint')}</p>` : ''}<button id="leave" class="button text full" style="color:#8c4e39">${t('leaveGame')}</button></div></section>` : `<section class="card"><p class="muted">${t('drawnNote')}</p>${g.is_owner ? `<button id="redraw" class="button secondary full" style="margin-top:10px">${t('shuffleAgain')}</button>` : ''}</section>`}
   <div id="minigames-slot"></div>`;
 
@@ -236,6 +264,20 @@ async function openGroup(id) {
       showNotice(t('pairSaved'));
     });
   });
+  on('add-member', 'submit', e => {
+    e.preventDefault();
+    const button = e.currentTarget.querySelector('button[type=submit]');
+    action(button, async () => {
+      const raw = document.getElementById('add-target').value.trim();
+      // The API takes a numeric user id; @username is resolved server-side by
+      // the bot, so the app asks the person for the id it can verify.
+      const userId = Number(raw.replace(/^@/, ''));
+      if (!Number.isSafeInteger(userId) || userId <= 0) throw new Error(t('addMembersHint'));
+      await api('/groups/' + encodeURIComponent(id) + '/invite', 'POST', { user_id: userId });
+      await openGroup(id);
+      showNotice(t('memberInvited', { name: raw }));
+    });
+  });
   root.querySelectorAll('[data-unexclude]').forEach(button => button.addEventListener('click', () => action(button, async () => {
     await api('/groups/' + encodeURIComponent(id) + '/exclude', 'POST', { user_id: Number(button.dataset.unexclude), remove: true });
     await openGroup(id);
@@ -258,6 +300,14 @@ async function openGroup(id) {
       });
     });
   });
+
+  invitesPromise.then(invites => {
+    const slot = document.getElementById('pending-invites');
+    if (!slot) return;
+    slot.innerHTML = invites.length
+      ? `<p class="hint">${t('pendingInvites')}</p><div class="pairs">${invites.map(invite => `<span class="pair">${esc(invite.name || ('@' + invite.username))}</span>`).join('')}</div>`
+      : `<p class="hint">${t('noPendingInvites')}</p>`;
+  }).catch(() => {});
 
   // Rounds load after the main card so a slow read never blocks the screen.
   roundsPromise.then(rounds => {

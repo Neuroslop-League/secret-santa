@@ -29,6 +29,7 @@ Telegram ── t.me/<бот>?startapp=… ──▶ мини-приложени
 | `server/index.mjs` | HTTP-сервер, Telegram Web App авторизация, API, бот (long polling) |
 | `server/domain.mjs` | Правила игры: состав, жеребьёвка, исключения, дедлайны |
 | `server/commands.mjs` | Slash-команды бота — тот же сценарий игры, что в приложении |
+| `server/groupchat.mjs` | Поведение бота в групповых чатах: узкий набор команд и правило «в группу — только имена и статус» |
 | `server/reminders.mjs` | Таймер напоминаний о дедлайне |
 | `server/i18n.mjs`, `server/locales/` | Локализация: каталоги ru/en для бота, API и уведомлений |
 | `server/minigames.mjs` | Движок мини-игр: реестр, раунды, изоляция данных по играм |
@@ -40,6 +41,7 @@ Telegram ── t.me/<бот>?startapp=… ──▶ мини-приложени
 | `tests/backend.test.mjs` | Интеграционные тесты API на `node:test` |
 | `tests/commands.test.mjs` | Тесты команд бота на `node:test` |
 | `tests/domain.test.mjs` | Тесты правил игры, миграций и напоминаний |
+| `tests/groupchat.test.mjs` | Тесты групповых чатов: приглашения, согласие и запрет на утечку получателя |
 | `tests/minigames.test.mjs` | Тесты движка мини-игр |
 | `tests/i18n.test.mjs` | Полнота словарей и подстановок |
 | `tests/frontend.test.mjs` | Тесты разметки, снегопада и запуска Mini App |
@@ -131,11 +133,16 @@ docker compose logs -f
 /games — мои игры            /draw — провести жеребьёвку
 /join <ссылка> — войти       /redraw — перемешать заново
 /game, /open — текущая игра  /who — кому я дарю
-/wish, /name — пожелание и имя
+/add <@username> — пригласить  /wish, /name — пожелание и имя
+/invites, /accept, /decline — приглашения и согласие на них
 /budget, /deadline, /remind — бюджет, дедлайн, напоминания
 /exclude, /kick, /leave — ограничения пар, исключение, выход
 /help — вся справка
 ```
+
+Бота можно добавить и в **групповой чат**: там он отвечает только на `/new`,
+`/game`, `/invite`, `/add`, `/invites`, `/draw`, `/redraw`, `/cancel` и никогда не
+показывает в группе получателя или пожелания.
 
 Полное описание со сценариями: [docs/BOT-COMMANDS.md](docs/BOT-COMMANDS.md).
 
