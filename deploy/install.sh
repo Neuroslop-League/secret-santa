@@ -215,7 +215,7 @@ node_ok() {
     [ "$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)" -ge 24 ]
 }
 install_node() {
-  local arch series base tmp
+  local arch series base tmp expected actual
   command -v xz >/dev/null || apt-get install -y -qq xz-utils
   case $(uname -m) in
     x86_64) arch=x64 ;;
@@ -230,11 +230,28 @@ install_node() {
   # Clean up on every exit path: a RETURN trap inside a function is skipped when
   # die() ends the script.
   trap 'rm -rf "$tmp"' EXIT
-  curl -fsSL -o "$tmp/node.tar.xz" "$base/$series"
-  curl -fsSL -o "$tmp/SHASUMS256.txt" "$base/SHASUMS256.txt"
-  ( cd "$tmp" && grep " $series\$" SHASUMS256.txt | sha256sum -c - ) \
-    || die 'Node.js download failed its checksum verification; aborting.'
-  tar -xJf "$tmp/node.tar.xz" -C "$tmp"
+
+  # Keep the original file name: SHASUMS256.txt lists names, not contents.
+  if ! curl -fsSL -o "$tmp/$series" "$base/$series"; then
+    die "Не удалось скачать $base/$series. Проверьте доступ к nodejs.org (прокси, firewall) и запустите снова."
+  fi
+  if ! curl -fsSL -o "$tmp/SHASUMS256.txt" "$base/SHASUMS256.txt"; then
+    die "Не удалось скачать $base/SHASUMS256.txt — проверку подписи выполнить нечем."
+  fi
+
+  # Compare the digests ourselves instead of `sha256sum -c -`: that form resolves
+  # the file name relative to the current directory, so it fails from anywhere
+  # else and would happily verify a stale file with the same name.
+  expected=$(grep -E "[[:space:]]${series//./\\.}\$" "$tmp/SHASUMS256.txt" | head -1 | cut -d' ' -f1) || true
+  [ -n "$expected" ] || die "В SHASUMS256.txt нет строки для $series; проверка невозможна."
+  actual=$(cd "$tmp" && sha256sum "$series" | cut -d' ' -f1)
+  if [ "$expected" != "$actual" ]; then
+    die "Контрольная сумма Node.js не совпала (ожидалось $expected, получено $actual). Загрузка прервана."
+  fi
+  log 'Контрольная сумма Node.js совпала.'
+
+  tar -xJf "$tmp/$series" -C "$tmp" \
+    || die "Архив $series не распаковался; возможно, загрузка повреждена."
   rm -rf /usr/local/lib/nodejs
   install -d -m 0755 /usr/local/lib/nodejs
   mv "$tmp/node-v24."* /usr/local/lib/nodejs/
