@@ -38,7 +38,7 @@ function truncate(text, limit = MAX_MESSAGE) {
 // Result of a command: text plus optional inline keyboard.
 const reply = (text, keyboard) => ({ text: truncate(text), keyboard });
 
-export function createCommands({ domain, botUsername, notify = () => Promise.resolve(), adminIds = [], requestUpdate = () => false, restart = () => {}, logs = { list: () => [], clear: () => {} }, version = '', status = () => ({}), adminUpdate = true, canRestart = () => true }) {
+export function createCommands({ domain, botUsername, notify = () => Promise.resolve(), adminIds = [], requestUpdate = () => false, restart = () => {}, logs = { list: () => [], clear: () => {} }, version = '', status = () => ({}), adminUpdate = true, canRestart = () => true, verifyChatMembership = async () => { throw Object.assign(new Error('Verification unavailable'), { code: 'errors.chatMembershipUnavailable' }); } }) {
   const admins = new Set(adminIds.map(String));
   let restarting = false;
   const {
@@ -311,12 +311,11 @@ export function createCommands({ domain, botUsername, notify = () => Promise.res
       const match = raw.match(/(?:startapp|start)=([A-Za-z0-9_-]+)/);
       if (match) token = match[1];
       token = token.split(/\s+/)[0].slice(0, 64);
+      const target = q('SELECT * FROM groups WHERE invite_token=?', token);
+      const finish = verified => {
       let result;
-      try {
-        result = joinByToken(userId, user.name, token);
-      } catch (err) {
-        return failFor(userId)(err, { 404: t('bot.joinInvalid') });
-      }
+      try { result = joinByToken(userId, user.name, token, { chatMembershipVerified: verified }); }
+      catch (err) { return failFor(userId)(err, { 404: t('bot.joinInvalid') }); }
       setState(userId, { gameId: result.game.id });
       const head = result.joined
         ? t('bot.joined', { name: escapeHtml(result.game.name) })
@@ -334,6 +333,9 @@ export function createCommands({ domain, botUsername, notify = () => Promise.res
         keyboard: openButton(t('bot.buttons.openApp'), 'group_' + result.game.id),
         game: result.game.id,
       };
+      };
+      if (target?.chat_id && !memberOf(target.id, userId)) return verifyChatMembership(target, userId).then(() => finish(true)).catch(err => failFor(userId)(err));
+      return finish(false);
     },
 
     invite(userId) {
@@ -412,11 +414,14 @@ export function createCommands({ domain, botUsername, notify = () => Promise.res
       const pending = invitesFor(userId);
       const target = gameId ? pending.find(row => row.group_id === gameId) : pending[0];
       if (!target) return { text: t('bot.inviteGone') };
-      try {
-        const result = acceptInvite(target.group_id, userId, user.name);
+      const game = findGame(target.group_id);
+      const finish = verified => { try {
+        const result = acceptInvite(target.group_id, userId, user.name, { chatMembershipVerified: verified });
         setState(userId, { gameId: result.game.id });
         return { text: t('bot.inviteAccepted', { name: escapeHtml(result.game.name) }), keyboard: openButton(t('bot.buttons.openApp'), 'group_' + result.game.id) };
-      } catch (err) { return failFor(userId)(err); }
+      } catch (err) { return failFor(userId)(err); } };
+      if (game?.chat_id && !memberOf(game.id, userId)) return verifyChatMembership(game, userId).then(() => finish(true)).catch(err => failFor(userId)(err));
+      return finish(false);
     },
 
     decline(userId, user, args) {
@@ -686,10 +691,13 @@ export function createCommands({ domain, botUsername, notify = () => Promise.res
             return menuAwait ? gameCard(findGame(result.game), user.id) : result;
           }
           const result = handlers[awaiting]?.(user.id, user, [trimmed]);
-          if (!menuAwait || !result) return result;
-          const game = currentGame(user.id);
-          if (awaiting === 'join' && result.game) return gameCard(findGame(result.game), user.id);
-          return { ...result, keyboard: [back(tr(user.id), game ? `g:${game.id}` : 'menu:main')] };
+          const decorate = result => {
+            if (!menuAwait || !result) return result;
+            const game = currentGame(user.id);
+            if (awaiting === 'join' && result.game) return gameCard(findGame(result.game), user.id);
+            return { ...result, keyboard: [back(tr(user.id), game ? `g:${game.id}` : 'menu:main')] };
+          };
+          return result && typeof result.then === 'function' ? result.then(decorate) : decorate(result);
         } catch (err) { return failFor(user.id)(err); }
       }
       return null;

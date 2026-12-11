@@ -91,6 +91,8 @@ CREATE TABLE IF NOT EXISTS activities(
   FOREIGN KEY(group_id,to_id) REFERENCES members(group_id,user_id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS activities_group ON activities(group_id,id);
+CREATE INDEX IF NOT EXISTS activities_pending_recipient ON activities(group_id,to_id,kind) WHERE status='pending';
+CREATE INDEX IF NOT EXISTS activities_active_turn ON activities(group_id,json_extract(data,'$.turn_id')) WHERE status='active' AND kind='fight';
 CREATE INDEX IF NOT EXISTS members_user ON members(user_id);
 CREATE INDEX IF NOT EXISTS minigame_rounds_group ON minigame_rounds(group_id);
 CREATE INDEX IF NOT EXISTS minigame_players_user ON minigame_players(user_id);

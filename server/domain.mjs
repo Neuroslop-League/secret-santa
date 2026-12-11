@@ -67,12 +67,11 @@ export function createDomain({ db, q, all, run, now = () => Date.now() }) {
     // Count only actions this member can take now; never expose another
     // participant's pending work in this personalised group view.
     const pending = q(`SELECT
-      COALESCE(SUM(CASE WHEN kind='riddle' AND status='pending' AND to_id=? THEN 1 ELSE 0 END),0) AS riddles,
-      COALESCE(SUM(CASE WHEN kind='taunt' AND status='pending' AND to_id=? THEN 1 ELSE 0 END),0) AS taunts,
-      COALESCE(SUM(CASE WHEN kind='fight' AND ((status='pending' AND to_id=?) OR
-        (status='active' AND json_extract(data,'$.turn_id')=?)) THEN 1 ELSE 0 END),0) AS fights
-      FROM activities WHERE group_id=? AND (from_id=? OR to_id=?)`,
-      userId, userId, userId, userId, game.id, userId, userId);
+      (SELECT count(*) FROM activities WHERE group_id=? AND to_id=? AND kind='riddle' AND status='pending') AS riddles,
+      (SELECT count(*) FROM activities WHERE group_id=? AND to_id=? AND kind='taunt' AND status='pending') AS taunts,
+      (SELECT count(*) FROM activities WHERE group_id=? AND to_id=? AND kind='fight' AND status='pending') +
+      (SELECT count(*) FROM activities WHERE group_id=? AND kind='fight' AND status='active' AND json_extract(data,'$.turn_id')=? AND (from_id=? OR to_id=?)) AS fights`,
+      game.id,userId,game.id,userId,game.id,userId,game.id,userId,userId,userId);
     const activity_pending = { ...pending, total: pending.riddles + pending.taunts + pending.fights };
     return {
       id: game.id,
@@ -232,70 +231,30 @@ export function createDomain({ db, q, all, run, now = () => Date.now() }) {
   }
 
   // --- Draw ------------------------------------------------------------------
-  // A random permutation of the players is checked against the exclusion pairs.
-  // Two strategies are tried with a bounded budget, so an impossible constraint
-  // set fails fast and leaves the game untouched:
-  //   1. rejection sampling — many independent shuffles;
-  //   2. a Hamiltonian cycle search over the allowed "giver -> receiver" edges,
-  //      which finds a solution whenever one exists (small groups only).
-  function cycleIsValid(order, excluded) {
-    // A two-player game is a single mutual pair, so a banned pair makes any
-    // assignment impossible — the walk below would "pass" by visiting itself.
-    // Keys are written "giver:receiver" with a comma, mirroring excludedPairs().
-    if (order.length < 3) return !excluded.has(`${order[0]},${order[1]}`);
-    for (let i = 0; i < order.length; i += 1) {
-      if (excluded.has(`${order[i]},${order[(i + 1) % order.length]}`)) return false;
-    }
-    return true;
-  }
-
-  function shuffledCycle(ids, excluded, attempts = 2000) {
-    if (ids.length < 2) return null;
-    for (let attempt = 0; attempt < attempts; attempt += 1) {
-      const order = [...ids];
-      for (let i = order.length - 1; i > 0; i -= 1) {
-        const j = randomInt(i + 1);
-        [order[i], order[j]] = [order[j], order[i]];
-      }
-      if (cycleIsValid(order, excluded)) return order;
-    }
-    return hamiltonianCycle(ids, excluded);
-  }
-
-  // Depth-first search for a single cycle through every player where no banned
-  // pair is adjacent. The search starts from each player in turn and is capped.
-  function hamiltonianCycle(ids, excluded) {
-    if (ids.length < 3) return null;
-    const allowed = (from, to) => from !== to && !excluded.has(`${from},${to}`);
-    const path = [];
-    const used = new Set();
-    let steps = 0;
-    // `start` is fixed for one search; `last` closes the loop back to it.
-    const search = (from) => {
-      if (steps > 200000) return false;
-      if (path.length === ids.length) return allowed(from, path[0]);
-      for (const next of ids) {
-        steps += 1;
-        if (used.has(next) || !allowed(from, next)) continue;
-        used.add(next);
-        path.push(next);
-        if (search(next)) return true;
-        path.pop();
-        used.delete(next);
+  // Match each giver to a distinct allowed recipient. The augmenting-path
+  // algorithm considers all valid assignments, including several disjoint
+  // cycles; it does not require the entire group to form one cycle.
+  function matching(ids, excluded) {
+    const shuffle = values => {
+      const out = [...values];
+      for (let i=out.length-1;i>0;i--) { const j=randomInt(i+1); [out[i],out[j]]=[out[j],out[i]]; }
+      return out;
+    };
+    const order=shuffle(ids);
+    const edges=new Map(order.map(giver=>[giver,shuffle(ids.filter(receiver=>receiver!==giver && !excluded.has(`${giver},${receiver}`)))]));
+    const matched=new Map();
+    function augment(giver,seen) {
+      for (const receiver of edges.get(giver)) {
+        if (seen.has(receiver)) continue;
+        seen.add(receiver);
+        if (!matched.has(receiver) || augment(matched.get(receiver),seen)) { matched.set(receiver,giver); return true; }
       }
       return false;
-    };
-    for (const start of ids) {
-      path.length = 0;
-      used.clear();
-      path.push(start);
-      used.add(start);
-      if (search(start)) return [...path];
     }
-    return null;
+    for (const giver of order) if (!augment(giver,new Set())) return null;
+    return [...matched].map(([receiver,giver])=>[giver,receiver]);
   }
 
-  // Keys are "giver,receiver" — see cycleIsValid().
   function excludedPairs(gameId) {
     const pairs = new Set();
     for (const { user_id: a, excluded_user_id: b } of all('SELECT user_id, excluded_user_id FROM exclusions WHERE group_id=?', gameId)) {
@@ -305,10 +264,8 @@ export function createDomain({ db, q, all, run, now = () => Date.now() }) {
     return pairs;
   }
 
-  function assignCycle(gameId, ids) {
-    ids.forEach((memberId, index) => {
-      run('UPDATE members SET recipient_id=? WHERE group_id=? AND user_id=?', ids[(index + 1) % ids.length], gameId, memberId);
-    });
+  function assignMatching(gameId, pairs) {
+    for (const [giver,receiver] of pairs) run('UPDATE members SET recipient_id=? WHERE group_id=? AND user_id=?',receiver,gameId,giver);
   }
 
   function draw(gameId, actorId, meta = {}) {
@@ -318,7 +275,7 @@ export function createDomain({ db, q, all, run, now = () => Date.now() }) {
     if (game.started) throw domainError(409, 'alreadyStarted');
     const ids = all('SELECT user_id FROM members WHERE group_id=? ORDER BY rowid', gameId).map(row => row.user_id);
     if (ids.length < 2) throw domainError(400, 'tooFewMembers');
-    const order = shuffledCycle(ids, excludedPairs(gameId));
+    const order = matching(ids, excludedPairs(gameId));
     if (!order) throw domainError(409, 'exclusionsIncompatible');
 
     db.exec('BEGIN IMMEDIATE');
@@ -328,7 +285,7 @@ export function createDomain({ db, q, all, run, now = () => Date.now() }) {
       // Outstanding invitations die with the draw: there is no place left for a
       // new member, and a stale Accept button must not look promising.
       run('DELETE FROM invites WHERE group_id=?', gameId);
-      assignCycle(gameId, order);
+      assignMatching(gameId, order);
       db.exec('COMMIT');
     } catch (err) {
       db.exec('ROLLBACK');
@@ -353,14 +310,14 @@ export function createDomain({ db, q, all, run, now = () => Date.now() }) {
       throw domainError(429, 'redrawCooldown', { minutes });
     }
     const ids = all('SELECT user_id FROM members WHERE group_id=? ORDER BY rowid', gameId).map(row => row.user_id);
-    const order = shuffledCycle(ids, excludedPairs(gameId));
+    const order = matching(ids, excludedPairs(gameId));
     if (!order) throw domainError(409, 'exclusionsIncompatible');
 
     db.exec('BEGIN IMMEDIATE');
     try {
       run('UPDATE groups SET drawn_at=? WHERE id=?', nowSec(), gameId);
       run('UPDATE members SET recipient_id=NULL WHERE group_id=?', gameId);
-      assignCycle(gameId, order);
+      assignMatching(gameId, order);
       db.exec('COMMIT');
     } catch (err) {
       db.exec('ROLLBACK');
@@ -532,12 +489,13 @@ export function createDomain({ db, q, all, run, now = () => Date.now() }) {
 
   // acceptInvite — the invitee's own action. The game may have started or lost
   // the invitation meanwhile, and both are reported instead of silently working.
-  function acceptInvite(gameId, userId, displayName) {
+  function acceptInvite(gameId, userId, displayName, { chatMembershipVerified = false } = {}) {
     const game = findGame(gameId);
     if (!game) throw domainError(404, 'groupNotFound');
     const invite = pendingInvite(gameId, userId);
     if (!invite) throw domainError(404, 'inviteNotFound');
     if (game.started) throw domainError(409, 'alreadyStarted');
+    if (game.chat_id && !chatMembershipVerified && !memberOf(gameId, userId)) throw domainError(403, 'notInChat');
     if (memberOf(gameId, userId)) {
       run('DELETE FROM invites WHERE group_id=? AND invitee_id=?', gameId, userId);
       return { game, joined: false };
@@ -600,10 +558,11 @@ export function createDomain({ db, q, all, run, now = () => Date.now() }) {
     return true;
   }
 
-  function joinByToken(userId, displayName, token) {
+  function joinByToken(userId, displayName, token, { chatMembershipVerified = false } = {}) {
     const game = q('SELECT * FROM groups WHERE invite_token=?', String(token || '').slice(0, 64));
     if (!game) throw domainError(404, 'invalidInvite');
     const existing = memberOf(game.id, userId);
+    if (game.chat_id && !existing && !chatMembershipVerified) throw domainError(403, 'notInChat');
     if (game.started && !existing) throw domainError(409, 'alreadyStarted');
     if (!existing) addMember(game.id, userId, displayName);
     return { game, joined: !existing };
@@ -632,7 +591,7 @@ export function createDomain({ db, q, all, run, now = () => Date.now() }) {
     attachChat, gameForChat, gamesForChat, assertChatMember,
     leave, kick, resolveMember,
     updateDetails, requireOwner,
-    draw, redraw, shuffledCycle,
+    draw, redraw, matching,
     addExclusion, removeExclusion, exclusionNames,
     pendingReminders, markReminder, runReminders,
     formatDeadline, parseDeadline, nowSec,

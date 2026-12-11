@@ -48,6 +48,7 @@ const en = {
     inviteAfterDraw: 'The game has started — new members cannot be added',
     gameInOtherChat: 'This game is already bound to another chat',
     notInChat: 'Only members of this chat can join',
+    chatMembershipUnavailable: 'Could not verify chat membership. Check the bot’s access and try again',
     internal: 'Internal server error',
   },
 

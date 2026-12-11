@@ -199,3 +199,50 @@ test('a missing game and unknown commands are answered without data', async () =
   assert.match((await send(owner, '/kick @bob', empty)).text, /личн/i);
   assert.equal(await bot.handle({ command: '', args: [], from: owner, chat: empty }), null);
 });
+
+test('group redraw uses redraw, respects cooldown and never starts a fresh game', async () => {
+  const chat = newChat('Повторная жеребьёвка');
+  await send(owner, '/new Перемешивание', chat);
+  const game = domain.gameForChat(chat.id);
+  domain.addMember(game.id, guest.id, guest.name);
+  domain.addMember(game.id, outsider.id, outsider.name);
+  const premature = await send(owner, '/redraw', chat);
+  assert.ok(premature.text);
+  assert.equal(domain.gameForChat(chat.id).started, 0, 'redraw cannot start a game');
+  await send(owner, '/draw', chat);
+  const before = domain.gameForChat(chat.id).drawn_at;
+  const limited = await send(owner, '/redraw', chat);
+  assert.ok(limited.text);
+  assert.equal(domain.gameForChat(chat.id).drawn_at, before, 'cooldown prevents a redraw');
+  run('UPDATE groups SET drawn_at=? WHERE id=?', Math.floor(clock / 1000) - 3600, game.id);
+  sent.length = 0;
+  const result = await send(owner, '/redraw', chat);
+  assert.match(result.text, /Жеребьёвка проведена/);
+  assert.equal(domain.gameForChat(chat.id).drawn_at, Math.floor(clock / 1000));
+  assert.deepEqual(sent.map(message => message.chatId).sort((a,b) => a-b), [owner.id, guest.id, outsider.id].sort((a,b) => a-b));
+  assert.ok(!sent.some(message => message.chatId === chat.id));
+});
+
+test('group draw button checks game binding and owner before drawing', async () => {
+  const chat = { ...newChat('Кнопка жеребьёвки'), type: 'supergroup' };
+  await send(owner, '/new Кнопка', chat);
+  const game = domain.gameForChat(chat.id);
+  domain.addMember(game.id, guest.id, guest.name);
+  const card = await send(owner, '/game', chat);
+  const data = card.keyboard[0][0].callback_data;
+  assert.equal(data, `gc:draw:${game.id}`);
+  const denied = await bot.handleCallback({from:guest, chat, data});
+  assert.match(denied.text, /организатор/i);
+  assert.equal(domain.gameForChat(chat.id).started, 0);
+  const other = { ...newChat('Другая группа'), type: 'group' };
+  await send(owner, '/new Другая', other);
+  const mismatch = await bot.handleCallback({from:owner, chat:other, data});
+  assert.ok(mismatch.text);
+  assert.equal(domain.gameForChat(other.id).started, 0);
+  assert.equal(await bot.handleCallback({from:owner,chat:{id:owner.id,type:'private'},data}), null);
+  const started = await bot.handleCallback({from:owner, chat, data});
+  assert.match(started.text, /Жеребьёвка проведена/);
+  assert.equal(domain.gameForChat(chat.id).started, 1);
+  const repeated = await bot.handleCallback({from:owner, chat, data});
+  assert.match(repeated.text, /уже проведена/);
+});

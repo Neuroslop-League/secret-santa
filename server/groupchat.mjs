@@ -38,7 +38,7 @@ export function chatGameCard(game, members, viewerId, lang) {
     t('bot.chatPrivacyHint'),
   ];
   const keyboard = game.owner_id === viewerId && !game.started
-    ? [[{ text: t('bot.commands.draw'), callback_data: 'no' }]]
+    ? [[{ text: t('bot.commands.draw'), callback_data: `gc:draw:${game.id}` }]]
     : [];
   return { text: lines.join('\n'), keyboard };
 }
@@ -152,9 +152,9 @@ export function createChatbot({ domain, botUsername, notify = () => Promise.reso
     if (command === 'draw' || command === 'redraw') {
       // /draw never reshuffles an existing draw; /redraw is the explicit way.
       if (game.started && command === 'draw') return { text: t('bot.chatDrawAlready') };
-      if (game.started && !game.drawn_at) return { text: t('bot.chatDrawAlready') };
       try {
-        domain.draw(game.id, from.id, { notify });
+        if (command === 'redraw') domain.redraw(game.id, from.id, { notify });
+        else domain.draw(game.id, from.id, { notify });
       } catch (err) { return { text: groupError(err, lang) }; }
       return { text: t('bot.chatDrawDone') };
     }
@@ -162,5 +162,15 @@ export function createChatbot({ domain, botUsername, notify = () => Promise.reso
     return null;
   }
 
-  return { handle };
+  async function handleCallback({ from, chat, data }) {
+    const match = /^gc:draw:(\d+)$/.exec(String(data || ''));
+    if (!match || !from || !chat || !['group', 'supergroup'].includes(chat.type)) return null;
+    const lang = resolveLocale(localeOf(from));
+    const game = domain.gameForChat(chat.id);
+    // Never let an old or copied button start a different game's draw.
+    if (!game || String(game.id) !== match[1]) return { text: translate(lang, 'bot.chatNoGame') };
+    return handle({ command: 'draw', from, chat });
+  }
+
+  return { handle, handleCallback };
 }

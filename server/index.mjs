@@ -14,6 +14,7 @@ import { translator, resolveLocale, translate, LOCALES } from './i18n.mjs';
 import { startReminderTimer } from './reminders.mjs';
 import { validAvatarJpeg } from './avatar.mjs';
 import { createActivities } from './activities.mjs';
+import { verifyChatMembership as checkChatMembership } from './chat-membership.mjs';
 
 const token = process.env.BOT_TOKEN;
 const appUrl = process.env.APP_URL?.replace(/\/$/, '');
@@ -59,6 +60,8 @@ async function telegram(method, data) {
   if (!result.ok) throw new Error(`Telegram ${method}: ${result.description}`);
   return result.result;
 }
+
+const verifyChatMembership = (game, userId) => checkChatMembership(game, userId, { memberOf: domain.memberOf, telegram, error });
 
 // Admin alerts are best effort, throttled per topic and never contain secrets.
 const alertState = new Map();
@@ -281,7 +284,9 @@ async function handleApi(req, res, path) {
     };
   } else if (path === '/api/invites/accept' && req.method === 'POST') {
     if (!Number.isSafeInteger(body.game_id)) throw error(400, 'api.invalidData');
-    const result = wrap(() => domain.acceptInvite(body.game_id, uid, u.first_name.slice(0, 80)));
+    if (!domain.pendingInvite(body.game_id, uid)) throw error(404, 'errors.inviteNotFound');
+    await verifyChatMembership(domain.findGame(body.game_id), uid);
+    const result = wrap(() => domain.acceptInvite(body.game_id, uid, u.first_name.slice(0, 80), { chatMembershipVerified: true }));
     out = view(domain.groupFor(result.game.id, uid));
   } else if (path === '/api/invites/decline' && req.method === 'POST') {
     if (!Number.isSafeInteger(body.game_id)) throw error(400, 'api.invalidData');
@@ -294,7 +299,11 @@ async function handleApi(req, res, path) {
   else if (path === '/api/groups' && req.method === 'POST') {
     out = view(wrap(() => domain.createGame(uid, u.first_name.slice(0, 80), string(body.name, 80, true))));
   } else if (path === '/api/groups/join' && req.method === 'POST') {
-    const { game } = wrap(() => domain.joinByToken(uid, u.first_name.slice(0, 80), string(body.token, 64, true)));
+    const inviteToken = string(body.token, 64, true);
+    const targetGame = q('SELECT * FROM groups WHERE invite_token=?', inviteToken);
+    if (!targetGame) throw error(404, 'errors.invalidInvite');
+    await verifyChatMembership(targetGame, uid);
+    const { game } = wrap(() => domain.joinByToken(uid, u.first_name.slice(0, 80), inviteToken, { chatMembershipVerified: true }));
     out = view(domain.groupFor(game.id, uid));
   } else {
     const m = path.match(/^\/api\/groups\/(\d+)(?:\/(me|draw|redraw|leave|kick|details|remind|exclude|minigames|invite|invites))?(?:\/(\d+)(?:\/(join|start|finish|act))?)?$/);
@@ -516,7 +525,7 @@ const updateBusy = () => {
   finally { if (fd !== undefined) closeSync(fd); }
 };
 const commands = createCommands({
-  domain, botUsername, notify, adminIds, requestUpdate, logs, version,
+  domain, botUsername, notify, adminIds, requestUpdate, logs, version, verifyChatMembership,
   adminUpdate: process.env.BOT_ADMIN_UPDATE !== 'false',
   canRestart: () => !updateBusy(),
   restart: () => { if (!updateBusy()) process.exit(0); },
@@ -581,7 +590,15 @@ async function handleUpdate(update) {
       await notify(query.from.id, translate(botLocale(query.from), 'api.botRateLimited')).catch(() => {});
       return;
     }
-    const result = commands.handleCallback(botUser(query.from), query.data);
+    if (String(query.data || '').startsWith('gc:')) {
+      const chat = query.message?.chat;
+      if (chat?.type === 'group' || chat?.type === 'supergroup') {
+        const result = await chatbot.handleCallback({ from: query.from, chat, data: query.data });
+        if (result) await notify(chat.id, result.text, result.keyboard, { label: 'group' });
+      }
+      return;
+    }
+    const result = await commands.handleCallback(botUser(query.from), query.data);
     if (result) await sendResult(query.from.id, result);
     return;
   }
@@ -609,7 +626,7 @@ async function handleUpdate(update) {
   }
   if (chat.type !== 'private') return;
 
-  const result = commands.handleText(botUser(from), message.text);
+  const result = await commands.handleText(botUser(from), message.text);
   if (result) await sendResult(from.id, result);
   else if (!isCommand) await notify(from.id, translate(botLocale(from), 'bot.notUnderstood')).catch(() => {});
 }

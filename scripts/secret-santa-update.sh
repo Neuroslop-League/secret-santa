@@ -43,6 +43,21 @@ done
 STATE_FILE=${SANTA_STATE_FILE:-/etc/secret-santa/install.conf}
 read_state "$STATE_FILE"
 : "${APP_DIR:?APP_DIR is missing in $STATE_FILE}" "${DATA_DIR:?}" "${ENV_FILE:?}" "${SERVICE_NAME:?}"
+BRANCH=${BRANCH:-main}
+APP_PORT=${APP_PORT:-3000}
+TLS_MODE=${TLS_MODE:-auto}
+
+[ -d "$APP_DIR/.git" ] || die "$APP_DIR is not a Git checkout. Re-run deploy/install.sh."
+cd "$APP_DIR"
+
+# Serialize with install.sh and backup so two runs never overlap. If the timer
+# fires while the previous run is still busy, exiting 0 keeps the unit green.
+if [ "$DRY_RUN" = 0 ]; then
+  acquire_lock /run/secret-santa.lock
+fi
+
+# Consume a request only after holding the lock: a competing run must leave it
+# for the next timer invocation instead of silently dropping it.
 REQUESTED=0
 REQUEST_CHAT=''
 if [ "$DRY_RUN" = 0 ] && [ -f "$DATA_DIR/.update-request" ]; then
@@ -58,18 +73,6 @@ if [ "$DRY_RUN" = 0 ] && [ -f "$DATA_DIR/.update-request" ]; then
     fi
   fi
   rm -f -- "$DATA_DIR/.update-request"
-fi
-BRANCH=${BRANCH:-main}
-APP_PORT=${APP_PORT:-3000}
-TLS_MODE=${TLS_MODE:-auto}
-
-[ -d "$APP_DIR/.git" ] || die "$APP_DIR is not a Git checkout. Re-run deploy/install.sh."
-cd "$APP_DIR"
-
-# Serialize with install.sh and backup so two runs never overlap. If the timer
-# fires while the previous run is still busy, exiting 0 keeps the unit green.
-if [ "$DRY_RUN" = 0 ]; then
-  acquire_lock /run/secret-santa.lock
 fi
 
 # --- Fetch -------------------------------------------------------------------

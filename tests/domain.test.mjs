@@ -359,3 +359,35 @@ test('chat-bound games can verify who belongs to the chat', async () => {
   const free = domain.createGame(2, 'U2', 'Свободная');
   assert.equal(domain.assertChatMember(free, 2, [1]), true);
 });
+
+test('draw accepts independent exchanges when no single cycle is possible',async()=>{
+ const {handle,domain,user}=await fresh();for(let i=1;i<=4;i++)user(i,String(i));
+ const g=domain.createGame(1,'1','Парные обмены');for(let i=2;i<=4;i++)domain.addMember(g.id,i,String(i));
+ for(const target of [3,4])domain.addExclusion(g.id,1,target);
+ domain.draw(g.id,1,{});const members=handle.all('SELECT user_id,recipient_id FROM members WHERE group_id=? ORDER BY user_id',g.id);
+ assert.deepEqual(members.map(m=>m.recipient_id),[2,1,4,3]);handle.close();
+});
+
+test('matching agrees with exhaustive feasibility for all four-person exclusion sets',async()=>{
+ const {handle,domain}=await fresh(), ids=[1,2,3,4], pairs=[[1,2],[1,3],[1,4],[2,3],[2,4],[3,4]];
+ const perms=arr=>arr.length?arr.flatMap((x,i)=>perms(arr.filter((_,j)=>i!==j)).map(rest=>[x,...rest])):[[]];
+ const options=perms(ids);
+ for(let mask=0;mask<64;mask++){
+  const excluded=new Set();pairs.forEach(([a,b],i)=>{if(mask&(1<<i)){excluded.add(`${a},${b}`);excluded.add(`${b},${a}`);}});
+  const exists=options.some(xs=>xs.every((recipient,i)=>recipient!==ids[i]&&!excluded.has(`${ids[i]},${recipient}`)));
+  const assignment=domain.matching(ids,excluded);assert.equal(Boolean(assignment),exists,`mask ${mask}`);
+  if(assignment){assert.equal(new Set(assignment.map(pair=>pair[1])).size,4);for(const [giver,recipient] of assignment){assert.notEqual(giver,recipient);assert.ok(!excluded.has(`${giver},${recipient}`));}}
+ }
+ handle.close();
+});
+
+test('pending counters use partial indexes and ignore completed history',async()=>{
+ const {handle,domain,user}=await fresh();user(1,'one');user(2,'two');const game=domain.createGame(1,'one','Stats');domain.addMember(game.id,2,'two');
+ const data=JSON.stringify({turn_id:2});
+ for(let i=0;i<2000;i++)handle.run("INSERT INTO activities(group_id,kind,from_id,to_id,status,data,created_at) VALUES(?,'fight',1,2,'finished',?,?)",game.id,data,i);
+ handle.run("INSERT INTO activities(group_id,kind,from_id,to_id,status,data,created_at) VALUES(?,'fight',1,2,'active',?,0)",game.id,data);
+ assert.deepEqual(domain.groupView(game,2).activity_pending,{riddles:0,taunts:0,fights:1,total:1});
+ const plan1=handle.all("EXPLAIN QUERY PLAN SELECT count(*) FROM activities WHERE group_id=? AND to_id=? AND kind='taunt' AND status='pending'",game.id,2).map(x=>x.detail).join(' ');
+ const plan2=handle.all("EXPLAIN QUERY PLAN SELECT count(*) FROM activities WHERE group_id=? AND kind='fight' AND status='active' AND json_extract(data,'$.turn_id')=? AND (from_id=? OR to_id=?)",game.id,2,2,2).map(x=>x.detail).join(' ');
+ assert.match(plan1,/activities_pending_recipient/);assert.match(plan2,/activities_active_turn/);handle.close();
+});
