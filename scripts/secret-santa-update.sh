@@ -43,6 +43,22 @@ done
 STATE_FILE=${SANTA_STATE_FILE:-/etc/secret-santa/install.conf}
 read_state "$STATE_FILE"
 : "${APP_DIR:?APP_DIR is missing in $STATE_FILE}" "${DATA_DIR:?}" "${ENV_FILE:?}" "${SERVICE_NAME:?}"
+REQUESTED=0
+REQUEST_CHAT=''
+if [ "$DRY_RUN" = 0 ] && [ -f "$DATA_DIR/.update-request" ]; then
+  REQUESTED=1
+  # The marker is writable by the bot. Only a numeric ID in the configured
+  # allowlist may receive an update result; never trust its contents directly.
+  if [ ! -L "$DATA_DIR/.update-request" ]; then
+    candidate=$(head -c 24 -- "$DATA_DIR/.update-request" || true)
+    admins=$(env_file_get TELEGRAM_ADMIN_IDS "$ENV_FILE" || env_file_get TELEGRAM_ADMIN_CHAT_ID "$ENV_FILE" || true)
+    admins=${admins//[[:space:]]/}
+    if [[ "$candidate" =~ ^[0-9]+$ ]] && [[ ",$admins," == *",$candidate,"* ]]; then
+      REQUEST_CHAT=$candidate
+    fi
+  fi
+  rm -f -- "$DATA_DIR/.update-request"
+fi
 BRANCH=${BRANCH:-main}
 APP_PORT=${APP_PORT:-3000}
 TLS_MODE=${TLS_MODE:-auto}
@@ -63,6 +79,7 @@ if [ "$DRY_RUN" = 1 ]; then
 else
   if ! GIT_TERMINAL_PROMPT=0 git fetch --quiet --prune origin "$BRANCH"; then
     warn 'git fetch failed (network or credentials); will retry on the next timer run.'
+    [ "$REQUESTED" = 0 ] || notify_admin '⚠️ Secret Santa: не удалось получить обновления.' "$REQUEST_CHAT"
     exit 0
   fi
 fi
@@ -75,6 +92,7 @@ short_target=$(git rev-parse --short "$target")
 
 if [ "$target" = "$previous" ] && [ "$FORCE" = 0 ]; then
   log "Уже установлена последняя версия ($short_previous)."
+  [ "$REQUESTED" = 0 ] || notify_admin "✅ Secret Santa: уже установлена последняя версия ($short_previous)." "$REQUEST_CHAT"
   exit 0
 fi
 
@@ -136,7 +154,7 @@ rollback() {
   else
     warn "Служба не отвечает и после отката. journalctl -u $SERVICE_NAME -n 100 --no-pager"
   fi
-  notify_admin "⚠️ Secret Santa: обновление до $short_target не удалось, выполнен откат на $short_previous."
+  notify_admin "⚠️ Secret Santa: обновление до $short_target не удалось, выполнен откат на $short_previous." "$REQUEST_CHAT"
   exit "$code"
 }
 # ERR covers normal command failures. The EXIT handler additionally catches
@@ -182,7 +200,7 @@ for helper in "$APP_DIR"/scripts/secret-santa-update.sh "$APP_DIR"/scripts/secre
   [ -f "$helper" ] || continue
   install -m 0755 -o root -g root "$helper" "/usr/local/bin/$(basename "$helper" .sh)"
 done
-for unit in "$APP_DIR"/deploy/systemd/*.service "$APP_DIR"/deploy/systemd/*.timer; do
+for unit in "$APP_DIR"/deploy/systemd/*.service "$APP_DIR"/deploy/systemd/*.timer "$APP_DIR"/deploy/systemd/*.path; do
   [ -f "$unit" ] || continue
   install -m 0644 -o root -g root "$unit" "/etc/systemd/system/$(basename "$unit")"
 done
@@ -193,7 +211,9 @@ sed -i \
   -e "s#^WorkingDirectory=.*#WorkingDirectory=$APP_DIR#" \
   -e "s#^ExecStart=.*#ExecStart=$NODE_BIN server/index.mjs#" \
   /etc/systemd/system/"$SERVICE_NAME".service
+sed -i "s#<DATA_DIR>#$DATA_DIR#g" /etc/systemd/system/secret-santa-update.{path,service}
 systemctl daemon-reload
+systemctl enable --now secret-santa-update.path
 
 say_step 'Перезапуск и проверка'
 if ! restart_and_verify; then
@@ -241,4 +261,4 @@ refresh_nginx || warn 'Не удалось обновить конфигурац
 trap - ERR
 log ''
 log "Обновление завершено: $short_previous → $short_target"
-notify_admin "✅ Secret Santa обновлён: $short_previous → $short_target"
+notify_admin "✅ Secret Santa обновлён: $short_previous → $short_target" "$REQUEST_CHAT"

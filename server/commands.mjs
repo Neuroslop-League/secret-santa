@@ -15,8 +15,7 @@ const MAX_MESSAGE = 3900;
 
 // The command list Telegram shows in its menu. Descriptions are localised per
 // language, so register the one that matches the interface language.
-const COMMAND_IDS = ['new', 'games', 'game', 'open', 'join', 'invite', 'wish', 'name', 'budget',
-  'deadline', 'draw', 'redraw', 'who', 'leave', 'kick', 'exclude', 'remind', 'language', 'cancel', 'help'];
+const COMMAND_IDS = ['start', 'menu', 'help', 'language'];
 
 // Menu descriptions for one language: [{command, description}].
 export function botCommands(locale) {
@@ -26,7 +25,7 @@ export function botCommands(locale) {
 
 // Help text for one language (already safe for parse_mode HTML).
 export function helpText(locale) {
-  return translator(locale)('bot.help').join('\n');
+  return translator(locale)('menu.helpText');
 }
 
 // #deprecated — Russian help, kept for older imports.
@@ -39,7 +38,9 @@ function truncate(text, limit = MAX_MESSAGE) {
 // Result of a command: text plus optional inline keyboard.
 const reply = (text, keyboard) => ({ text: truncate(text), keyboard });
 
-export function createCommands({ domain, botUsername, notify = () => Promise.resolve() }) {
+export function createCommands({ domain, botUsername, notify = () => Promise.resolve(), adminIds = [], requestUpdate = () => false, restart = () => {}, logs = { list: () => [], clear: () => {} }, version = '', status = () => ({}), adminUpdate = true, canRestart = () => true }) {
+  const admins = new Set(adminIds.map(String));
+  let restarting = false;
   const {
     q, all,
     findGame, memberOf, membersOf, gamesOf,
@@ -136,6 +137,42 @@ export function createCommands({ domain, botUsername, notify = () => Promise.res
     return lines;
   }
 
+  const button = (text, data) => [{ text, callback_data: data }];
+  const back = (t, data = 'menu:main') => button(t('menu.back'), data);
+  function mainMenu(userId) {
+    clearState(userId, 'awaiting', 'pending');
+    const t = tr(userId);
+    const keyboard = ['create', 'games', 'join', 'profile', 'language', 'help'].map(key => button(t('menu.' + key), 'menu:' + key));
+    if (admins.has(String(userId))) keyboard.push(button(t('menu.admin'), 'adm:main'));
+    return reply(t('bot.welcome')[0], keyboard);
+  }
+  function ask(userId, action, gameId) {
+    setState(userId, { awaiting: action, menuAwait: true, gameId });
+    const t = tr(userId);
+    return reply(action === 'new' ? t('bot.newPrompt') : action === 'join' ? t('bot.joinPrompt') : action === 'deadline' ? t('errors.deadlineFormat') : action === 'exclude' ? t('menu.excludePrompt') : t('menu.prompt'), [button(t('common.cancel'), gameId ? `g:${gameId}` : 'menu:main')]);
+  }
+  function adminMenu(userId, page = 'main') {
+    const t = tr(userId);
+    const rows = [];
+    if (page === 'logs') {
+      rows.push(button(t('menu.refresh'), 'adm:logs'), button(t('menu.clearLogs'), 'adm:clear'));
+    } else {
+      rows.push(button(t(page === 'status' ? 'menu.refresh' : 'menu.status'), 'adm:status'));
+      if (adminUpdate) rows.push(button(t('menu.update'), 'adm:update'));
+      rows.push(button(t('menu.restart'), 'adm:restart'), button(t('menu.logs'), 'adm:logs'));
+    }
+    rows.push(back(t, page === 'main' ? 'menu:main' : 'adm:main'));
+    let text = t('menu.admin');
+    if (page === 'status') {
+      const details = status();
+      text = `${t('menu.version')}: ${escapeHtml(String(version))}\n${t('menu.uptime')}: ${Math.floor(process.uptime())}s\n` + Object.entries(details).map(([k, v]) => `${escapeHtml(k)}: ${escapeHtml(String(v ?? '—'))}`).join('\n');
+      const last = logs.lastError?.();
+      if (last) text += '\n' + t('menu.lastError') + ': ' + escapeHtml(last);
+    }
+    if (page === 'logs') text = logs.list().map(escapeHtml).join('\n') || t('menu.noLogs');
+    return reply(text, rows);
+  }
+
   function gameCard(game, userId) {
     const t = tr(userId);
     const members = membersOf(game.id);
@@ -166,24 +203,27 @@ export function createCommands({ domain, botUsername, notify = () => Promise.res
         lines.push(t('bot.recipientMissing'));
       }
     } else {
-      lines.push('', t('bot.wishHint'));
-      lines.push(game.owner_id === userId ? t('bot.ownerNext') : t('bot.waitingOwner'));
+      lines.push('', t('menu.wishHint'));
+      lines.push(game.owner_id === userId ? t('menu.ownerNext') : t('bot.waitingOwner'));
     }
-    const keyboard = [...openButton(t('bot.buttons.openApp'), 'group_' + game.id)];
-    if (game.owner_id === userId && !game.started) {
-      keyboard.push([{ text: t('bot.buttons.remind'), callback_data: 'r:' + game.id }]);
-      keyboard.push([{ text: t('bot.buttons.exclusions'), callback_data: 'x:' + game.id }]);
+    const keyboard = [];
+    const add = key => keyboard.push(button(t('menu.' + key), `game:${game.id}:${key}`));
+    add('members'); add('wish');
+    if (!game.started) add('invite');
+    if (game.owner_id === userId) {
+      add('budget'); add('deadline'); add(game.started ? 'redraw' : 'draw');
+      if (!game.started) { add('remind'); add('exclude'); }
     }
-    if (game.owner_id === userId && game.started) {
-      keyboard.push([{ text: t('bot.buttons.redraw'), callback_data: 'rd:' + game.id }]);
-    }
+    if (game.started) add('who');
+    if (!game.started) add('leave');
+    keyboard.push(back(t));
     return reply(lines.join('\n'), keyboard);
   }
 
   function gamesList(userId) {
     const t = tr(userId);
     const games = gamesOf(userId).slice(0, MAX_GROUPS_IN_LIST);
-    if (games.length === 0) return reply(t('bot.noGamesList'));
+    if (games.length === 0) return reply(t('menu.noGames'), [back(t)]);
     const lines = [t('bot.listTitle'), ''];
     const activeId = currentGame(userId)?.id;
     games.forEach((game, index) => {
@@ -191,11 +231,12 @@ export function createCommands({ domain, botUsername, notify = () => Promise.res
       const status = game.started ? t('bot.listStatusStarted') : t('bot.listStatusOpen');
       lines.push(`${index + 1}. ${escapeHtml(game.name)} — ${status}${selected}`);
     });
-    lines.push('', t('bot.listHint'));
-    const keyboard = games.slice(0, 10).map((game, index) => ([
+    lines.push('', t('menu.listHint'));
+    const keyboard = games.map((game, index) => ([
       { text: String(index + 1) + '. ' + game.name.slice(0, 20), callback_data: 'g:' + game.id },
     ]));
-    return reply(lines.join('\n'), keyboard.length ? keyboard : undefined);
+    keyboard.push(back(t));
+    return reply(lines.join('\n'), keyboard);
   }
 
   function ownerRequired(game, userId) {
@@ -222,20 +263,17 @@ export function createCommands({ domain, botUsername, notify = () => Promise.res
     start(userId, user, args) {
       if (args[0] && /^group_\d+$/.test(args[0])) return handlers.open(userId, user, [args[0].slice(6)]);
       if (args[0]) return handlers.join(userId, user, args);
-      const t = tr(userId);
-      return {
-        text: t('bot.welcome').join('\n'),
-        keyboard: openButton(t('bot.buttons.openMiniApp'), ''),
-      };
+      return mainMenu(userId);
     },
 
+    menu(userId) { return mainMenu(userId); },
     help(userId) {
-      return { text: helpText(langOf(userId)) };
+      return reply(helpText(langOf(userId)), [back(tr(userId))]);
     },
 
     new(userId) {
       setState(userId, { awaiting: 'new' });
-      return { text: tr(userId)('bot.newPrompt') };
+      return reply(tr(userId)('bot.newPrompt'), [button(tr(userId)('common.cancel'), 'menu:main')]);
     },
 
     games(userId) {
@@ -268,7 +306,7 @@ export function createCommands({ domain, botUsername, notify = () => Promise.res
     join(userId, user, args) {
       const t = tr(userId);
       const raw = args.join(' ').trim();
-      if (!raw) return { text: t('bot.joinPrompt') };
+      if (!raw) return ask(userId, 'join');
       let token = raw;
       const match = raw.match(/(?:startapp|start)=([A-Za-z0-9_-]+)/);
       if (match) token = match[1];
@@ -294,6 +332,7 @@ export function createCommands({ domain, botUsername, notify = () => Promise.res
           t('bot.wishHint'),
         ].join('\n'),
         keyboard: openButton(t('bot.buttons.openApp'), 'group_' + result.game.id),
+        game: result.game.id,
       };
     },
 
@@ -630,7 +669,7 @@ export function createCommands({ domain, botUsername, notify = () => Promise.res
     },
   };
 
-  const ALWAYS_ALLOWED = new Set(['cancel', 'help', 'start', 'language']);
+  const ALWAYS_ALLOWED = new Set(['cancel', 'help', 'start', 'menu', 'language']);
 
   function handleText(user, text) {
     const trimmed = String(text || '').trim();
@@ -638,10 +677,20 @@ export function createCommands({ domain, botUsername, notify = () => Promise.res
     const isCommand = trimmed.startsWith('/');
 
     if (!isCommand) {
-      const { awaiting } = getState(user.id);
-      if (awaiting === 'new') {
-        clearState(user.id, 'awaiting');
-        try { return created(user.id, user, trimmed); } catch (err) { return failFor(user.id)(err); }
+      const { awaiting, menuAwait } = getState(user.id);
+      if (awaiting) {
+        clearState(user.id, 'awaiting', 'menuAwait');
+        try {
+          if (awaiting === 'new') {
+            const result = created(user.id, user, trimmed);
+            return menuAwait ? gameCard(findGame(result.game), user.id) : result;
+          }
+          const result = handlers[awaiting]?.(user.id, user, [trimmed]);
+          if (!menuAwait || !result) return result;
+          const game = currentGame(user.id);
+          if (awaiting === 'join' && result.game) return gameCard(findGame(result.game), user.id);
+          return { ...result, keyboard: [back(tr(user.id), game ? `g:${game.id}` : 'menu:main')] };
+        } catch (err) { return failFor(user.id)(err); }
       }
       return null;
     }
@@ -675,22 +724,129 @@ export function createCommands({ domain, botUsername, notify = () => Promise.res
   function handleCallback(user, data) {
     const t = tr(user.id);
     const payload = String(data || '');
-    if (payload === 'no') return { text: t('bot.nothingChanged') };
+    if (payload.startsWith('adm:')) {
+      if (!admins.has(String(user.id))) return reply(t('menu.denied'));
+      const action = payload.slice(4);
+      if (['main', 'status', 'logs'].includes(action)) return adminMenu(user.id, action);
+      if (action === 'clear') { logs.clear(); return adminMenu(user.id, 'logs'); }
+      if (action === 'update' || action === 'restart') {
+        if (action === 'update' && !adminUpdate) return reply(t('menu.denied'));
+        setState(user.id, { pending: { action: 'admin-' + action } });
+        return reply(t('menu.confirmAction'), [button(t('menu.confirm'), 'adm:confirm-' + action), back(t, 'adm:main')]);
+      }
+      if (action === 'confirm-update' || action === 'confirm-restart') {
+        const operation = action.slice(8);
+        if (getState(user.id).pending?.action !== 'admin-' + operation) return reply(t('menu.denied'));
+        clearState(user.id, 'pending');
+        try {
+          if (operation === 'update') return reply(adminUpdate && requestUpdate(user.id) ? t('menu.requested') : t('menu.throttled'), [back(t, 'adm:main')]);
+          if (restarting || !canRestart()) return reply(t('menu.throttled'));
+          restarting = true;
+          return { ...reply(t('menu.restarting')), afterSend: restart };
+        } catch { return reply(t('menu.failed')); }
+      }
+      return reply(t('menu.denied'));
+    }
+    if (payload.startsWith('menu:')) {
+      const action = payload.slice(5);
+      if (action === 'main') return mainMenu(user.id);
+      if (action === 'create' || action === 'join') return ask(user.id, action === 'create' ? 'new' : 'join');
+      if (action === 'games') return gamesList(user.id);
+      if (action === 'help') return handlers.help(user.id);
+      if (action === 'language') {
+        const result = handlers.language(user.id, user, []);
+        for (const item of result.keyboard[0]) if (item.callback_data === 'lang:' + langOf(user.id)) item.text += ' ✓';
+        result.keyboard.push(back(t)); return result;
+      }
+      if (action === 'profile') {
+        const game = currentGame(user.id);
+        const name = game ? memberOf(game.id, user.id)?.name : user.name;
+        const rows = game ? [button(t('menu.name'), `game:${game.id}:name`)] : [];
+        rows.push(back(t));
+        return reply(`${escapeHtml(name || '')}\n${escapeHtml(langOf(user.id))}\n${user.id}`, rows);
+      }
+      return null;
+    }
+    const kickAction = /^game:(\d+):kick(\d+)(c?)$/.exec(payload);
+    if (kickAction) {
+      const game = findGame(Number(kickAction[1]));
+      const target = Number(kickAction[2]);
+      if (!game || game.owner_id !== user.id || game.started || !memberOf(game.id, user.id) || !memberOf(game.id, target) || target === user.id) return reply(t('menu.denied'));
+      if (!kickAction[3]) {
+        setState(user.id, { pending: { action: 'kick', gameId: game.id, target } });
+        return reply(t('menu.confirmAction'), [button(t('menu.confirm'), `game:${game.id}:kick${target}c`), back(t, `g:${game.id}`)]);
+      }
+      const pending = getState(user.id).pending;
+      if (pending?.action !== 'kick' || pending.gameId !== game.id || pending.target !== target) return reply(t('menu.denied'));
+      clearState(user.id, 'pending');
+      try { kick(game.id, user.id, target, { notify: domainNotify }); return gameCard(findGame(game.id), user.id); } catch (err) { return failFor(user.id)(err); }
+    }
+    let gameAction = /^game:(\d+):([a-z]+)$/.exec(payload);
+    if (gameAction) {
+      const game = findGame(Number(gameAction[1]));
+      if (!game || !memberOf(game.id, user.id)) return reply(t('bot.gameMissing'));
+      const action = gameAction[2];
+      const owner = game.owner_id === user.id;
+      if (['budget','deadline','draw','redraw','remind','exclude','kick','kickconfirm'].includes(action) && !owner) return reply(t('menu.denied'));
+      setState(user.id, { gameId: game.id });
+      if (action === 'members') {
+        const rows = owner && !game.started ? membersOf(game.id).filter(m => m.id !== user.id).map(m => button(m.name, `game:${game.id}:kick${m.id}`)) : [];
+        rows.push(back(t, `g:${game.id}`));
+        return reply(membersOf(game.id).map(m => escapeHtml(m.name)).join('\n'), rows);
+      }
+      if (action === 'wish') {
+        const current = handlers.wish(user.id, user, []);
+        current.keyboard = [button(t('menu.edit'), `game:${game.id}:wishe`), button(t('menu.clear'), `game:${game.id}:wishclear`), back(t, `g:${game.id}`)];
+        return current;
+      }
+      if (action === 'wishe') return ask(user.id, 'wish', game.id);
+      if (action === 'wishclear') {
+        const result = handlers.wish(user.id, user, ['-']);
+        result.keyboard = [back(t, `g:${game.id}`)]; return result;
+      }
+      if (['budget','deadline','name','exclude'].includes(action)) return ask(user.id, action, game.id);
+      if (action === 'draw') {
+        if (game.started) return reply(t('menu.denied'));
+        setState(user.id, { pending: { action: 'draw', gameId: game.id } });
+        return reply(t('menu.confirmAction'), [button(t('menu.confirm'), `game:${game.id}:drawconfirm`), back(t, `g:${game.id}`)]);
+      }
+      if (action === 'drawconfirm') {
+        if (!owner || getState(user.id).pending?.action !== 'draw' || getState(user.id).pending?.gameId !== game.id) return reply(t('menu.denied'));
+        clearState(user.id, 'pending'); return runDraw(user.id);
+      }
+      if (['redraw','leave','invite','who','remind'].includes(action)) {
+        const result = handlers[action](user.id, user, []);
+        result.keyboard = [...(result.keyboard || []), back(t, `g:${game.id}`)];
+        return result;
+      }
+      return null;
+    }
+    if (payload === 'no') { clearState(user.id, 'pending', 'awaiting'); return { text: t('bot.nothingChanged') }; }
     let match = /^lang:(ru|en)$/.exec(payload);
     if (match) {
       setLocale(user.id, match[1]);
-      return { text: translator(match[1])('common.language') + ' — ' + translator(match[1])('locale.name') };
+      const result = mainMenu(user.id);
+      result.text = translator(match[1])('locale.name') + '\n' + result.text;
+      return result;
     }
     match = /^g:(\d+)$/.exec(payload);
     if (match) {
       const game = findGame(Number(match[1]));
       if (!game || !memberOf(game.id, user.id)) return { text: t('bot.gameMissing') };
+      clearState(user.id, 'awaiting', 'pending', 'menuAwait');
       setState(user.id, { gameId: game.id });
       return gameCard(game, user.id);
     }
     match = /^lv:(\d+)$/.exec(payload);
     if (match) {
       const gameId = Number(match[1]);
+      const pending = getState(user.id).pending;
+      if (pending?.action !== 'leave' || pending.gameId !== gameId) {
+        const game = findGame(gameId);
+        if (!game || !memberOf(gameId, user.id)) return reply(t('bot.gameMissing'));
+        setState(user.id, { gameId });
+        return handlers.leave(user.id);
+      }
       clearState(user.id, 'pending');
       try {
         const result = leave(gameId, user.id);
@@ -712,6 +868,12 @@ export function createCommands({ domain, botUsername, notify = () => Promise.res
     if (match) {
       const game = findGame(Number(match[1]));
       if (!game) return { text: t('bot.gameMissing') };
+      const pending = getState(user.id).pending;
+      if (pending?.action !== 'redraw' || pending.gameId !== game.id) {
+        if (!memberOf(game.id, user.id)) return reply(t('bot.gameMissing'));
+        setState(user.id, { gameId: game.id });
+        return handlers.redraw(user.id);
+      }
       clearState(user.id, 'pending');
       try {
         domainRedraw(game.id, user.id, { notify: domainNotify });
@@ -727,9 +889,9 @@ export function createCommands({ domain, botUsername, notify = () => Promise.res
     match = /^id:(\d+)$/.exec(payload);
     if (match) return handlers.decline(user.id, user, [match[1]]);
     match = /^r:(\d+)$/.exec(payload);
-    if (match) return handlers.remind(user.id);
+    if (match) { const game = findGame(Number(match[1])); if (!game || !memberOf(game.id, user.id)) return reply(t('bot.gameMissing')); setState(user.id, { gameId: game.id }); return handlers.remind(user.id); }
     match = /^x:(\d+)$/.exec(payload);
-    if (match) return handlers.exclude(user.id, user, []);
+    if (match) { const game = findGame(Number(match[1])); if (!game || !memberOf(game.id, user.id)) return reply(t('bot.gameMissing')); setState(user.id, { gameId: game.id }); return handlers.exclude(user.id, user, []); }
     return null;
   }
 

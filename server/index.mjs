@@ -1,7 +1,10 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
-import { resolve, extname } from 'node:path';
+import { resolve, extname, dirname, join } from 'node:path';
+import { statSync, existsSync, openSync, closeSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { createLogBuffer, createUpdateRequest, redact } from './admin.mjs';
 import { openDatabase } from './db.mjs';
 import { createDomain, escapeHtml } from './domain.mjs';
 import { createCommands, botCommands } from './commands.mjs';
@@ -20,6 +23,15 @@ if (!token || !appUrl || !botUsername) throw new Error('Set BOT_TOKEN, BOT_USERN
 if (!appUrl.startsWith('https://') && process.env.NODE_ENV === 'production') throw new Error('APP_URL must use HTTPS');
 
 const dbPath = process.env.DATABASE_PATH || './data/santa.sqlite';
+const dataDir = process.env.DATA_DIR || dirname(resolve(dbPath));
+const logs = createLogBuffer();
+for (const level of ['warn', 'error']) {
+  const original = console[level].bind(console);
+  console[level] = (...args) => { (level === 'error' ? logs.error(...args) : logs.add(...args)); original(redact(args.map(String).join(' '))); };
+}
+const adminIds = (process.env.TELEGRAM_ADMIN_IDS ?? adminChatId).split(',').map(id => id.trim()).filter(id => /^\d+$/.test(id));
+const version = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')).version;
+const requestUpdate = createUpdateRequest(dataDir);
 const { db, q, all, run, close: closeDb } = await openDatabase(dbPath);
 const domain = createDomain({ db, q, all, run });
 const activities = createActivities({ db, q, all, run });
@@ -493,7 +505,30 @@ const host = process.env.HOST || '127.0.0.1';
 server.listen(Number(process.env.PORT || 3000), host, () => console.log(translate('en', 'server.starting')));
 
 // --- Bot --------------------------------------------------------------------
-const commands = createCommands({ domain, botUsername, notify });
+const updateBusy = () => {
+  if (existsSync(join(dataDir, '.update-request'))) return true;
+  // Read-only access is enough to test the updater's exclusive flock.
+  let fd;
+  try {
+    fd = openSync('/run/secret-santa.lock', 'r');
+    return spawnSync('flock', ['-n', '3', 'true'], { stdio: ['ignore', 'ignore', 'ignore', fd] }).status !== 0;
+  } catch (err) { return err.code !== 'ENOENT'; }
+  finally { if (fd !== undefined) closeSync(fd); }
+};
+const commands = createCommands({
+  domain, botUsername, notify, adminIds, requestUpdate, logs, version,
+  adminUpdate: process.env.BOT_ADMIN_UPDATE !== 'false',
+  canRestart: () => !updateBusy(),
+  restart: () => { if (!updateBusy()) process.exit(0); },
+  status: () => ({
+    polling: health.polling, last_poll_at: health.lastPollAt, bot: health.bot,
+    bot_error: redact(health.botError || '—'),
+    db_bytes: (() => { try { return statSync(dbPath).size; } catch { return 0; } })(),
+    users: q('SELECT count(*) AS n FROM users').n,
+    games: q('SELECT count(*) AS n FROM groups').n,
+    members: q('SELECT count(*) AS n FROM members').n,
+  }),
+});
 // Group chats get their own, deliberately narrow command layer.
 const chatbot = createChatbot({
   domain,
@@ -534,6 +569,7 @@ const botLocale = from => resolveLocale(domain.localeOf(from.id), from.language_
 async function sendResult(chatId, result) {
   if (!result) return;
   await notify(chatId, result.text, result.keyboard, { label: 'reply' });
+  if (result.afterSend) result.afterSend();
 }
 
 async function handleUpdate(update) {
