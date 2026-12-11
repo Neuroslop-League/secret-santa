@@ -17,7 +17,7 @@ ok()   { printf '  \033[32mok\033[0m  %s\n' "$*"; }
 bad()  { printf '  \033[31mFAIL\033[0m %s\n' "$*"; fail=1; }
 
 step 'bash syntax'
-for file in deploy/lib.sh deploy/install.sh deploy/uninstall.sh scripts/*.sh; do
+for file in install.sh deploy/lib.sh deploy/install.sh deploy/uninstall.sh scripts/*.sh; do
   if bash -n "$file" 2>/dev/null; then ok "$file"; else bad "$file"; fi
 done
 
@@ -117,6 +117,27 @@ if [ "$(id -u)" -eq 0 ]; then
   fi
 else
   printf '  skip  dry run needs root (run with sudo to include it)\n'
+fi
+
+step 'one-command installer'
+# The wrapper must at least parse, print help and refuse to run without the
+# mandatory arguments instead of doing half an install.
+if ./install.sh --help >/dev/null 2>&1; then ok 'install.sh --help'; else bad 'install.sh --help'; fi
+if [ "$(id -u)" -ne 0 ]; then
+  if ./install.sh --domain santa.example.com >/dev/null 2>&1; then
+    bad 'install.sh runs as a non-root user'
+  else
+    ok 'install.sh refuses to run without root'
+  fi
+else
+  # As root, missing arguments must stop before any change is made.
+  for required in '--bot-username test_bot' '--domain santa.example.com'; do
+    if ./install.sh $required --bot-token 1:TEST --dry-run >/dev/null 2>&1; then
+      bad "install.sh continues without ${required%% *}"
+    else
+      ok "install.sh stops when ${required%% *} is missing"
+    fi
+  done
 fi
 
 if [ "$fail" -eq 0 ]; then printf '\nAll deployment checks passed.\n'; else printf '\nSome checks failed.\n'; fi

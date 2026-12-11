@@ -83,14 +83,19 @@ Telegram ── t.me/<бот>?startapp=… ──▶ мини-приложени
 Требования: Debian 12 / Ubuntu 22.04+, root, публичный домен с A-записью на
 сервер, бот из [@BotFather](https://t.me/BotFather).
 
+Одна команда — она сама скачает код и всё настроит:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Neuroslop-League/secret-santa/main/install.sh \
+  | sudo bash -s -- --domain santa.example.com --bot-username my_santa_bot
+```
+
+Из клона репозитория то же самое:
+
 ```bash
 git clone https://github.com/Neuroslop-League/secret-santa.git
 cd secret-santa
-sudo ./deploy/install.sh \
-  --domain santa.example.com \
-  --bot-token '123456:AA…' \
-  --bot-username my_santa_bot \
-  --email admin@example.com
+sudo ./install.sh --domain santa.example.com --bot-username my_santa_bot
 ```
 
 Установщик сам поставит nginx и Node.js 24, получит сертификат Let's Encrypt,
