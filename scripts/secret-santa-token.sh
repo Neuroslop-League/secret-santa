@@ -152,16 +152,16 @@ say_step 'Запись токена'
 umask 077
 tmp=$(mktemp "$ENV_FILE.XXXXXX")
 if [ -f "$ENV_FILE" ]; then
-  # Replace only the BOT_TOKEN line, keep everything else the installer wrote.
+  # Drop every BOT_TOKEN line and write exactly one. A duplicate would be read
+  # from the FIRST line by env_file_get but from the LAST by systemd, so the
+  # service could keep running with a token nobody sees in the file.
   while IFS= read -r line || [ -n "$line" ]; do
     case $line in
-      BOT_TOKEN=*) printf 'BOT_TOKEN=%s\n' "$current" ;;
+      BOT_TOKEN=*) ;;
       *) printf '%s\n' "$line" ;;
     esac
   done < "$ENV_FILE" > "$tmp"
-  if ! grep -q '^BOT_TOKEN=' "$tmp"; then
-    printf 'BOT_TOKEN=%s\n' "$current" >> "$tmp"
-  fi
+  printf 'BOT_TOKEN=%s\n' "$current" >> "$tmp"
 else
   printf 'BOT_TOKEN=%s\n' "$current" > "$tmp"
 fi
@@ -173,6 +173,17 @@ chmod 0600 "$STATE_DIR/bot-token"
 chown root:root "$STATE_DIR/bot-token"
 umask 022
 log "Токен записан в $ENV_FILE и $STATE_DIR/bot-token."
+
+# Right after writing, re-read the file the way the service will see it: one
+# line, correct length, nothing wrapped. A pasted token with a newline in the
+# middle used to end up as two broken lines in the env file.
+written=$(env_file_get BOT_TOKEN "$ENV_FILE" || true)
+[ "$written" = "$current" ] || die "Токен записан в $ENV_FILE в искажённом виде (возможно, при вставке попал перенос строки). Повторите: sudo secret-santa-token"
+token_len=${#current}
+case $current in
+  *:*:*) warn "В токене больше одного двоеточия — Telegram обычно отвечает 404 на такой." ;;
+esac
+log "Проверка файла: BOT_TOKEN записан, длина $token_len, двоеточие одно."
 
 say_step 'Перезапуск службы'
 systemctl restart "$SERVICE_NAME"

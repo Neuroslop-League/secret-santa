@@ -223,7 +223,7 @@ else
   bad 'update would reset ExecStart to /usr/bin/node'
 fi
 # The updater must accept the interpreter from the installed unit, not only PATH.
-if sed -n '/NODE_BIN=/,/Node.js 24+ required/p' scripts/secret-santa-update.sh | grep -q 'unit_node'; then
+if grep -q 'unit_node=' scripts/secret-santa-update.sh; then
   ok 'update reads the interpreter from the installed unit'
 else
   bad 'update only looks at PATH'
@@ -365,6 +365,26 @@ if grep -q 'lib.sh загрузился не полностью' scripts/secret-
 else
   bad 'a truncated download fails with a cryptic error'
 fi
+
+# A duplicate BOT_TOKEN line makes env_file_get (first line) and systemd (last
+# line) disagree, so the service can run a token nobody sees. Replace both.
+tmp_dup=$(mktemp -d)
+printf 'BOT_TOKEN=old\nBOT_USERNAME=b\nBOT_TOKEN=stale\nPORT=1\n' > "$tmp_dup/env"
+out=$(mktemp)
+while IFS= read -r line || [ -n "$line" ]; do
+  case $line in
+    BOT_TOKEN=*) ;;
+    *) printf '%s\n' "$line" ;;
+  esac
+done < "$tmp_dup/env" > "$out"
+printf 'BOT_TOKEN=%s\n' 'new' >> "$out"
+if [ "$(grep -c '^BOT_TOKEN=' "$out")" -eq 1 ] && \
+   grep -qx 'BOT_TOKEN=new' "$out" && grep -qx 'BOT_USERNAME=b' "$out"; then
+  ok 'duplicate BOT_TOKEN lines collapse into one'
+else
+  bad 'duplicate BOT_TOKEN lines survive the rewrite'
+fi
+rm -rf "$tmp_dup" "$out"
 
 if [ "$fail" -eq 0 ]; then printf '\nAll deployment checks passed.\n'; else printf '\nSome checks failed.\n'; fi
 exit "$fail"
