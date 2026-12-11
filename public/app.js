@@ -7,6 +7,29 @@ const notice = document.getElementById('notice');
 const dictionaries = window.SANTAI18N;
 let me = null;
 let lang = 'ru';
+let theme = 'dark';
+let settingsVisible = false;
+let settingsReturn = null;
+let settingsFromActivities = false;
+let currentGroupId = null;
+let groupDraft = null;
+function captureGroupDraft() { const name = document.getElementById('profile-name'), wish = document.getElementById('profile-wish'); if (name && wish && currentGroupId !== null) groupDraft = { id:String(currentGroupId), name:name.value, wish:wish.value }; }
+function restoreGroupDraft(id) { if (!groupDraft || groupDraft.id !== String(id)) return; const name=document.getElementById('profile-name'), wish=document.getElementById('profile-wish'); if (name && wish) { name.value=groupDraft.name; wish.value=groupDraft.wish; } }
+let onActivities = false;
+const snowIcon = "<svg class=\"icon\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M12 2v20M3.3 7l17.4 10M3.3 17L20.7 7M9 4.5l3 2 3-2M9 19.5l3-2 3 2M4.6 10l3-1 .4-3M19.4 14l-3 1-.4 3M4.6 14l3 1 .4 3M19.4 10l-3-1-.4-3\"/></svg>";
+const gameIcon = "<svg class=\"icon\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M7 8h10c2 0 3 1 3.6 3.2l1 4.2c.4 1.8-1.5 3.1-3 2l-2.3-1.8H7.7l-2.3 1.8c-1.5 1.1-3.4-.2-3-2l1-4.2C4 9 5 8 7 8zM7 11v4m-2-2h4m6-1h.01M18 14h.01\"/></svg>";
+let pendingCount = 0;
+let pendingRequest = 0;
+try { if (localStorage.getItem('santa-theme') === 'light') theme = 'light'; } catch {}
+function setTheme(next) { theme = next === 'light' ? 'light' : 'dark'; document.documentElement.dataset.theme = theme; try { localStorage.setItem('santa-theme', theme); } catch {} document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#0b2d20' : '#f8f5ec'); }
+function updateNav(active, count) { const games=document.getElementById('nav-games'), settingsButton=document.getElementById('nav-settings'), badge=document.getElementById('nav-badge'); if (active && games) games.setAttribute('aria-current',active === 'games' ? 'page' : 'false'); if (active && settingsButton) settingsButton.setAttribute('aria-current',active === 'settings' ? 'page' : 'false'); if (badge && count !== undefined) { pendingCount = count; badge.hidden = count <= 0; badge.textContent = count > 99 ? '99+' : String(count); badge.setAttribute('aria-label', t('pendingActions',{count})); } }
+async function refreshPending() { const request = ++pendingRequest; try { const groups = await api('/groups'); if (request !== pendingRequest) return; updateNav(null, groups.reduce((sum, group) => sum + (group.activity_pending?.total || 0), 0)); updateGroupBadges(groups); } catch { /* Keep the last count until the next successful refresh. */ } }
+function pendingBadge(count, id) { return '<span class="pending-badge" data-pending-group="'+esc(id)+'" '+(count > 0 ? '' : 'hidden')+' aria-label="'+esc(t('pendingActions',{count}))+'">'+(count > 99 ? '99+' : esc(count))+'</span>'; }
+function updateGroupBadges(groups) { root.querySelectorAll('[data-pending-group]').forEach(badge => { const group=groups.find(item => String(item.id) === badge.dataset.pendingGroup); if (!group) return; const count=group.activity_pending?.total || 0; badge.hidden=count<=0; badge.textContent=count>99?'99+':String(count); badge.setAttribute('aria-label',t('pendingActions',{count})); }); }
+
+let currentScreen = () => home();
+let avatarURLs = [];
+function clearAvatarURLs() { avatarURLs.forEach(URL.revokeObjectURL); avatarURLs = []; }
 
 // --- Localisation ------------------------------------------------------------
 const stored = () => {
@@ -19,7 +42,7 @@ function detectLanguage() {
   // An explicit ?lang= in the URL wins, then the user's saved choice, then what
   // the server stored for them; Telegram's client language is the last hint.
   const asked = new URLSearchParams(location.search).get('lang');
-  const candidates = [asked, stored(), me?.language, tg?.initDataUnsafe?.user?.language_code, navigator.language];
+  const candidates = [asked, me?.language, stored(), tg?.initDataUnsafe?.user?.language_code, navigator.language];
   for (const value of candidates) {
     const base = String(value || '').toLowerCase().split(/[-_]/)[0];
     if (base === 'ru' || base === 'en') return base;
@@ -37,16 +60,15 @@ function applyShell() {
   document.getElementById('brand-tagline').textContent = t('brandTagline');
   document.getElementById('footer-text').textContent = t('footer');
   document.title = t('brandTitle');
-  document.querySelectorAll('#lang-switch button').forEach(button => {
-    button.setAttribute('aria-pressed', String(button.dataset.lang === lang));
-  });
+  document.getElementById('settings-open').setAttribute('aria-label', t('appSettings'));
+  document.getElementById('mobile-nav')?.setAttribute('aria-label',t('navigation')); updateNav(null,pendingCount);
+  const gamesLabel=document.getElementById('nav-games-label'), settingsLabel=document.getElementById('nav-settings-label'); if(gamesLabel) gamesLabel.textContent=t('gamesNav'); if(settingsLabel) settingsLabel.textContent=t('settingsNav');
 }
 async function setLanguage(next, { persist = true } = {}) {
+  if (persist && me) { await api('/me/language', 'PATCH', { language: next }); me.language = next; }
   lang = next;
   applyShell();
   if (persist) remember(next);
-  // The server stores the choice too, so bot messages switch language as well.
-  if (persist && me) await api('/me/language', 'PATCH', { language: next }).catch(() => {});
 }
 
 // --- Helpers -----------------------------------------------------------------
@@ -105,18 +127,54 @@ const on = (id, event, fn) => document.getElementById(id)?.addEventListener(even
 
 // --- Screens -----------------------------------------------------------------
 async function home() {
+  groupDraft = null; currentGroupId = null; onActivities = false; settingsVisible = false; currentScreen = () => home(); clearAvatarURLs();
   showNotice('');
-  root.innerHTML = `<div class="loading">${t('loading')}</div>`;
-  const groups = await api('/groups');
+  root.innerHTML = `<div class="loading"><span class="loading-flake" aria-hidden="true">${snowIcon}</span>${t('loading')}</div>`;
+  const request = ++pendingRequest;
+  const [groups, inviteBox] = await Promise.all([
+    api('/groups'),
+    api('/invites').catch(() => ({ invites: [] })),
+  ]);
+  updateNav('games'); if (request === pendingRequest) updateNav(null,groups.reduce((sum,group)=>sum+(group.activity_pending?.total || 0),0));
+  const invites = (inviteBox.invites || []).filter(invite => !invite.started);
+  const inviteCards = invites.map(invite => `<div class="card invite" data-invite="${esc(invite.game_id)}">
+      <div><strong>${esc(t('invitedBy', { name: invite.name }))}</strong>
+      <small class="muted">${esc(t('invitedByHint', { organiser: invite.organiser || '' }))}</small></div>
+      <div class="actions-inline">
+        <button class="button small" data-accept="${esc(invite.game_id)}">${t('accept')}</button>
+        <button class="button secondary small" data-decline="${esc(invite.game_id)}">${t('decline')}</button>
+      </div>
+    </div>`).join('');
   root.innerHTML = `<section class="hero"><div class="eyebrow">${t('heroEyebrow')}</div><h1>${t('heroTitle')}</h1><p>${t('heroText')}</p></section>
+    ${invites.length ? `<div class="section-head"><h2>${t('invites')}</h2><span class="muted">${invites.length}</span></div>${inviteCards}` : ''}
     <div class="section-head"><h2>${t('yourGames')}</h2><span class="muted">${groups.length}</span></div>
-    ${groups.length ? groups.map(g => `<button class="card game-card" data-group="${esc(g.id)}"><span class="game-icon">✧</span><span><strong>${esc(g.name)}</strong><small>${g.started ? t('statusDrawn') : t('statusCollecting')}</small></span><span class="arrow">›</span></button>`).join('') : `<div class="card empty">${t('emptyGames')}</div>`}
+    ${groups.length ? groups.map(g => `<button class="card game-card" data-group="${esc(g.id)}"><span class="game-icon">${gameIcon}</span><span><strong>${esc(g.name)}</strong><small>${g.started ? t('statusDrawn') : t('statusCollecting')}</small></span>${pendingBadge(g.activity_pending?.total || 0, g.id)}<span class="arrow" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="m9 5 7 7-7 7"/></svg></span></button>`).join('') : `<div class="card empty">${t('emptyGames')}</div>`}
     <button id="create-open" class="button full">${t('createGame')}</button>`;
   root.querySelectorAll('[data-group]').forEach(button => button.addEventListener('click', () => openGroup(button.dataset.group).catch(async error => { await home(); showNotice(error.message); })));
+  root.querySelectorAll('[data-accept]').forEach(button => button.addEventListener('click', () => action(button, async () => {
+    const game = await api('/invites/accept', 'POST', { game_id: Number(button.dataset.accept) });
+    await openGroup(game.id);
+    showNotice(t('invitedAccepted'));
+  })));
+  root.querySelectorAll('[data-decline]').forEach(button => button.addEventListener('click', () => action(button, async () => {
+    await api('/invites/decline', 'POST', { game_id: Number(button.dataset.decline) });
+    await home();
+    showNotice(t('invitedDeclined'));
+  })));
   on('create-open', 'click', createForm);
 }
 
+async function chooseActivityGroup() {
+  settingsVisible = false; currentGroupId = null; onActivities = false; groupDraft = null;
+  currentScreen = () => chooseActivityGroup(); clearAvatarURLs(); showNotice(''); updateNav('games');
+  const groups = await api('/groups');
+  root.innerHTML = `<button id="activities-choose-back" class="button text back">${t('backAll')}</button><div class="title-row"><div><h1>${t('chooseActivityGroup')}</h1><p class="muted">${t('chooseActivityHint')}</p></div></div>${groups.length ? groups.map(g => `<button class="card game-card" data-activity-group="${esc(g.id)}"><span class="game-icon">${gameIcon}</span><span><strong>${esc(g.name)}</strong></span>${pendingBadge(g.activity_pending?.total || 0, g.id)}</button>`).join('') : `<div class="card empty">${t('emptyGames')}</div>` }`;
+  on('activities-choose-back','click',()=>home().catch(error=>showNotice(error.message)));
+  root.querySelectorAll('[data-activity-group]').forEach(button => button.addEventListener('click',()=>openActivities(button.dataset.activityGroup).catch(error=>showNotice(error.message))));
+}
+
 function createForm() {
+  currentGroupId = null; onActivities = false; settingsVisible = false; currentScreen = () => createForm(); clearAvatarURLs();
   showNotice('');
   root.innerHTML = `<button id="back" class="button text back">${t('backAll')}</button><div class="title-row"><div><div class="eyebrow" style="color:#9c765a">${t('newAdventure')}</div><h1>${t('createTitle')}</h1><p class="muted">${t('createHint')}</p></div></div><form id="create-form" class="card form-stack"><div class="field"><label for="group-name">${t('nameLabel')}</label><input id="group-name" name="name" placeholder="${t('namePlaceholder')}" maxlength="80" required></div><button class="button full" type="submit">${t('createTitle')}</button></form>`;
   on('back', 'click', () => home().catch(e => showNotice(e.message)));
@@ -135,24 +193,21 @@ function memberRow(m, g) {
   const kick = !g.started && g.is_owner && !isMe
     ? `<span class="actions-inline"><button class="button secondary mini" data-kick="${esc(m.id)}" data-name="${esc(m.name)}">${t('excludeMember')}</button></span>`
     : '';
-  return `<div class="member"><span class="avatar">${esc((m.name || '?').slice(0, 1).toUpperCase())}</span><div><strong>${esc(m.name)}${isMe ? t('you') : ''}</strong><small>${esc(identity(m))}</small></div>${String(m.id) === String(g.owner_id) ? `<span class="owner">${t('organiser')}</span>` : ''}${kick}</div>`;
-}
-
-// Mini-games of this game. The engine ships no games yet, so this renders the
-// empty state and stays out of the way until one is registered server-side.
-function minigamesSection(g, rounds) {
-  if (!g.is_owner && rounds.length === 0) return '';
-  const body = rounds.length
-    ? rounds.map(r => `<div class="member"><span class="avatar">🎲</span><div><strong>${esc(r.title[lang] || r.title.ru || r.game)}</strong><small>${esc(r.status)}</small></div></div>`).join('')
-    : `<p class="muted">${t('minigamesEmpty')}</p>`;
-  return `<section class="card"><div class="section-head" style="margin:0 0 10px"><h2>${t('minigames')}</h2><span class="muted">${rounds.length}</span></div>${body}<p class="hint">${t('minigamesHint')}</p></section>`;
+  return `<div class="member"><span class="avatar" data-avatar-user="${esc(m.id)}" data-has-avatar="${m.has_avatar ? '1' : '0'}">${snowIcon}</span><div><strong>${esc(m.name)}${isMe ? t('you') : ''}</strong><small>${esc(identity(m))}</small></div>${String(m.id) === String(g.owner_id) ? `<span class="owner">${t('organiser')}</span>` : ''}${kick}</div>`;
 }
 
 async function openGroup(id) {
+  settingsVisible = false; currentScreen = () => openGroup(id); clearAvatarURLs();
   showNotice('');
-  root.innerHTML = `<div class="loading">${t('opening')}</div>`;
+  root.innerHTML = `<div class="loading"><span class="loading-flake" aria-hidden="true">${snowIcon}</span>${t('opening')}</div>`;
   const g = await api('/groups/' + encodeURIComponent(id));
   const roundsPromise = api('/groups/' + encodeURIComponent(id) + '/minigames').then(r => r.rounds || []).catch(() => []);
+  // Pending invitations are owner-only; a member who is not the owner gets 403.
+  const invitesPromise = g.is_owner && !g.started
+    ? api('/groups/' + encodeURIComponent(id) + '/invites').then(r => r.invites || []).catch(() => [])
+    : Promise.resolve([]);
+  currentGroupId = id; onActivities = false;
+  updateNav('games'); refreshPending();
   const self = g.members.find(m => String(m.id) === String(me.id));
   const filled = g.members.filter(m => (m.wish || '').trim()).length;
   const pairs = (g.exclusions || []).map(({ user_id, excluded_user_id }) => ({
@@ -166,12 +221,17 @@ async function openGroup(id) {
   </section>
   ${g.started && g.recipient ? `<section class="card recipient"><div class="eyebrow">${t('yourRecipient')}</div><h2>${esc(g.recipient.name)}</h2><div class="muted">${esc(identity(g.recipient))}</div><div class="divider"></div><strong style="font-size:12px">${t('giftWish')}</strong><p>${esc(g.recipient.wish || t('noWishes'))}</p></section>` : ''}
   <section class="card"><div class="section-head" style="margin:0 0 10px"><h2>${t('members')}</h2><span class="muted">${g.members.length}</span></div>${g.members.map(m => memberRow(m, g)).join('')}</section>
-  <section class="card"><div class="section-head" style="margin:0 0 14px"><h2>${t('aboutYou')}</h2></div><form id="profile" class="form-stack"><div class="field"><label for="profile-name">${t('nameInGame')}</label><input id="profile-name" maxlength="80" required value="${esc(self?.name || '')}" placeholder="${t('howToCall')}"></div><div class="field"><label for="profile-wish">${t('giftWish')}</label><textarea id="profile-wish" maxlength="1000" placeholder="${t('wishPlaceholder')}">${esc(self?.wish || '')}</textarea><p class="hint">${t('wishHint')}</p></div><button class="button secondary full" type="submit">${t('save')}</button></form></section>
+  <section class="card"><div class="section-head" style="margin:0 0 14px"><h2>${t('aboutYou')}</h2></div><form id="profile" class="form-stack"><div class="field"><label>${t('avatarLabel')}</label><div class="avatar-editor"><span class="avatar avatar-large" data-avatar-user="${esc(me.id)}" data-has-avatar="${self?.has_avatar ? '1' : '0'}">${snowIcon}</span><div><label class="button secondary small avatar-upload" for="avatar-file">${t('avatarChoose')}</label><input id="avatar-file" type="file" accept="image/jpeg,image/png,image/webp" class="visually-hidden">${self?.has_avatar ? `<button id="avatar-remove" type="button" class="button text avatar-remove">${t('avatarRemove')}</button>` : ''}</div></div><p class="hint">${t('avatarHint')}</p></div><div class="field"><label for="profile-name">${t('nameInGame')}</label><input id="profile-name" maxlength="80" required value="${esc(self?.name || '')}" placeholder="${t('howToCall')}"></div><div class="field"><label for="profile-wish">${t('giftWish')}</label><textarea id="profile-wish" maxlength="1000" placeholder="${t('wishPlaceholder')}">${esc(self?.wish || '')}</textarea><p class="hint">${t('wishHint')}</p></div><button class="button secondary full" type="submit">${t('save')}</button></form></section>
   ${!g.started && g.is_owner ? `<section class="card"><h2>${t('excludedPairs')}</h2><p class="muted">${t('excludedPairsHint')}</p>${pairs.length ? `<div class="pairs">${pairs.map(pair => `<span class="pair">${esc(pair.a.name)} ⇄ ${esc(pair.b.name)}<button data-unexclude="${esc(pair.b.id)}" title="${t('excludeMember')}">×</button></span>`).join('')}</div>` : ''}<form id="pair" class="stack"><div class="field"><label for="pair-user">${t('member')}</label><select id="pair-user" class="field">${g.members.filter(m => String(m.id) !== String(me.id)).map(m => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('')}</select></div><button class="button secondary full" type="submit">${t('doNotGiftEachOther')}</button></form></section>` : ''}
+  ${!g.started && g.is_owner ? `<section class="card" id="add-members"><h2>${t('addMembers')}</h2><p class="muted">${t('addMembersHint')}</p><form id="add-member" class="stack"><div class="field"><label for="add-target">@username</label><input id="add-target" placeholder="@username" maxlength="64"></div><button class="button secondary full" type="submit">${t('addMemberButton')}</button></form><div id="pending-invites"></div></section>` : ''}
   ${!g.started ? `<section class="card"><h2>${t('inviteFriends')}</h2><p class="muted">${t('inviteHint')}</p><div class="actions"><button id="invite" class="button secondary full">${t('shareInvite')}</button>${g.is_owner ? `<button id="draw" class="button full">${t('runDraw')}</button><p class="hint">${t('drawHint')}</p>` : ''}<button id="leave" class="button text full" style="color:#8c4e39">${t('leaveGame')}</button></div></section>` : `<section class="card"><p class="muted">${t('drawnNote')}</p>${g.is_owner ? `<button id="redraw" class="button secondary full" style="margin-top:10px">${t('shuffleAgain')}</button>` : ''}</section>`}
-  <div id="minigames-slot"></div>`;
+  <section class="card activities-promo"><h2>${t('minigames')}</h2><p class="muted">${t('activitiesIntro')}</p><button id="activities-open" class="button secondary full">${t('activitiesOpen')} ${pendingBadge(g.activity_pending?.total || 0, g.id)}</button></section>`;
 
   on('back', 'click', () => home().catch(e => showNotice(e.message)));
+  on('activities-open', 'click', () => { captureGroupDraft(); openActivities(id).catch(e => showNotice(e.message)); });
+  loadAvatars(id);
+  on('avatar-file', 'change', e => { const input = e.currentTarget; const file = input.files[0]; if (!file) return; action(input, async () => { try { const name = document.getElementById('profile-name').value, wish = document.getElementById('profile-wish').value; const image = await resizeAvatar(file); await avatarRequest(id, 'POST', image); await openGroup(id); document.getElementById('profile-name').value = name; document.getElementById('profile-wish').value = wish; showNotice(t('avatarSaved')); } finally { input.value = ''; } }); });
+  on('avatar-remove', 'click', e => action(e.currentTarget, async () => { const name = document.getElementById('profile-name').value, wish = document.getElementById('profile-wish').value; await avatarRequest(id, 'DELETE'); await openGroup(id); document.getElementById('profile-name').value = name; document.getElementById('profile-wish').value = wish; showNotice(t('avatarRemoved')); }));
   on('profile', 'submit', e => {
     e.preventDefault();
     action(e.currentTarget.querySelector('button'), async () => {
@@ -179,7 +239,7 @@ async function openGroup(id) {
         name: document.getElementById('profile-name').value.trim(),
         wish: document.getElementById('profile-wish').value.trim(),
       });
-      await openGroup(id);
+      groupDraft = null; await openGroup(id);
       showNotice(t('saved'));
     });
   });
@@ -236,6 +296,20 @@ async function openGroup(id) {
       showNotice(t('pairSaved'));
     });
   });
+  on('add-member', 'submit', e => {
+    e.preventDefault();
+    const button = e.currentTarget.querySelector('button[type=submit]');
+    action(button, async () => {
+      const raw = document.getElementById('add-target').value.trim();
+      // The API takes a numeric user id; @username is resolved server-side by
+      // the bot, so the app asks the person for the id it can verify.
+      const userId = Number(raw.replace(/^@/, ''));
+      if (!Number.isSafeInteger(userId) || userId <= 0) throw new Error(t('addMembersHint'));
+      await api('/groups/' + encodeURIComponent(id) + '/invite', 'POST', { user_id: userId });
+      await openGroup(id);
+      showNotice(t('memberInvited', { name: raw }));
+    });
+  });
   root.querySelectorAll('[data-unexclude]').forEach(button => button.addEventListener('click', () => action(button, async () => {
     await api('/groups/' + encodeURIComponent(id) + '/exclude', 'POST', { user_id: Number(button.dataset.unexclude), remove: true });
     await openGroup(id);
@@ -258,6 +332,14 @@ async function openGroup(id) {
       });
     });
   });
+
+  invitesPromise.then(invites => {
+    const slot = document.getElementById('pending-invites');
+    if (!slot) return;
+    slot.innerHTML = invites.length
+      ? `<p class="hint">${t('pendingInvites')}</p><div class="pairs">${invites.map(invite => `<span class="pair">${esc(invite.name || ('@' + invite.username))}</span>`).join('')}</div>`
+      : `<p class="hint">${t('noPendingInvites')}</p>`;
+  }).catch(() => {});
 
   // Rounds load after the main card so a slow read never blocks the screen.
   roundsPromise.then(rounds => {
@@ -289,25 +371,63 @@ async function init() {
   await home();
 }
 
-document.getElementById('lang-switch').addEventListener('click', event => {
-  const button = event.target.closest('[data-lang]');
-  if (!button || button.dataset.lang === lang) return;
-  setLanguage(button.dataset.lang).then(refresh).catch(error => showNotice(error.message));
-});
-
-// Re-render the current screen in the new language. The start parameter wins,
-// mirroring init(), so deep links keep working after a switch.
-async function refresh() {
-  const start = tg?.initDataUnsafe?.start_param || new URLSearchParams(location.search).get('tgWebAppStartParam');
+function settings(previous = currentScreen) {
+  settingsVisible = true; currentScreen = () => settings(previous); clearAvatarURLs(); showNotice(''); updateNav('settings');
+  root.innerHTML = `<button id="settings-back" class="button text back">${t('settingsBack')}</button><div class="title-row"><h1>${t('appSettings')}</h1></div><section class="card"><h2>${t('languageLabel')}</h2><div class="settings-languages" role="group" aria-label="${t('languageLabel')}"><button type="button" class="button secondary" data-lang="ru" aria-pressed="${lang === 'ru'}">Русский</button><button type="button" class="button secondary" data-lang="en" aria-pressed="${lang === 'en'}">English</button></div></section><section class="card"><h2>${t('themeLabel')}</h2><div class="settings-languages" role="group" aria-label="${t('themeLabel')}"><button type="button" class="button secondary" data-theme-choice="dark" aria-pressed="${theme === 'dark'}">${t('darkTheme')}</button><button type="button" class="button secondary" data-theme-choice="light" aria-pressed="${theme === 'light'}">${t('lightTheme')}</button></div></section>`;
+  on('settings-back', 'click', () => Promise.resolve(previous()).catch(e => showNotice(e.message)));
+  root.querySelectorAll('[data-theme-choice]').forEach(button => button.addEventListener('click', () => { setTheme(button.dataset.themeChoice); settings(previous); }));
+  root.querySelectorAll('[data-lang]').forEach(button => button.addEventListener('click', () => action(button, async () => { await setLanguage(button.dataset.lang); settings(previous); if (!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) root.animate?.([{opacity:0.65},{opacity:1}],{duration:180,easing:'ease-out'}); })));
+}
+function openSettings() {
+  if (settingsVisible) return;
+  captureGroupDraft();
+  const previous = currentScreen;
+  settingsFromActivities = onActivities;
+  const activityDrafts = typeof saveActivityDrafts === 'function' ? saveActivityDrafts() : [];
+  const draft = Object.fromEntries(['profile-name', 'profile-wish', 'group-name'].map(id => [id, document.getElementById(id)?.value]));
+  settingsReturn = async () => { await previous(); if (typeof restoreActivityDrafts === 'function') restoreActivityDrafts(activityDrafts); for (const [id, value] of Object.entries(draft)) { const field = document.getElementById(id); if (value !== undefined && field) field.value = value; } };
+  settings(settingsReturn);
+}
+document.getElementById('settings-open').addEventListener('click', openSettings);
+document.getElementById('nav-settings')?.addEventListener('click', openSettings);
+document.getElementById('nav-games')?.addEventListener('click', () => { if (!me) return; captureGroupDraft(); if (currentGroupId !== null) { if (settingsVisible && settingsFromActivities && settingsReturn) settingsReturn().catch(error=>showNotice(error.message)); else if (!onActivities || settingsVisible) openActivities(currentGroupId).catch(error=>showNotice(error.message)); } else chooseActivityGroup().catch(error=>showNotice(error.message)); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && me) refreshPending(); });
+window.addEventListener?.('focus', () => { if (me) refreshPending(); });
+let pendingTimer;
+function startPendingTimer() { if (!pendingTimer) pendingTimer = setInterval(() => { if (me && !document.hidden) refreshPending(); }, 60000); }
+startPendingTimer();
+window.addEventListener?.('pagehide', () => { clearInterval(pendingTimer); pendingTimer = null; });
+window.addEventListener?.('pageshow', () => { startPendingTimer(); if (me) refreshPending(); });
+async function avatarRequest(id, method, blob) {
+  const response = await fetch('/api/groups/' + encodeURIComponent(id) + '/me/avatar?lang=' + lang, {method, headers:{'X-Telegram-Init-Data':tg?.initData || '', ...(blob ? {'Content-Type':blob.type} : {})}, ...(blob ? {body:blob} : {})});
+  if (!response.ok) { let data; try { data = await response.json(); } catch { data = {}; } throw new Error(data.error || t('genericError')); }
+}
+async function resizeAvatar(file) {
+  if (!['image/jpeg','image/png','image/webp'].includes(file.type)) throw new Error(t('avatarInvalid'));
+  const source = URL.createObjectURL(file);
   try {
-    if (start?.startsWith('group_')) { await openGroup(start.slice(6)); return; }
-    if (!me) { applyShell(); return; }
-    await home();
-  } catch (error) {
-    showNotice(error.message);
-  }
+    const image = new Image(); image.src = source;
+    await new Promise((resolve, reject) => { image.onload = resolve; image.onerror = reject; });
+    const size = Math.min(image.naturalWidth, image.naturalHeight); if (!size) throw new Error();
+    const canvas = document.createElement('canvas'); canvas.width = canvas.height = Math.min(384, size);
+    const ctx = canvas.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(image, (image.naturalWidth-size)/2, (image.naturalHeight-size)/2, size, size, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.8));
+    if (!blob || blob.size > 256 * 1024) throw new Error(); return blob;
+  } catch { throw new Error(t('avatarFailed')); } finally { URL.revokeObjectURL(source); }
+}
+function loadAvatars(groupId) {
+  root.querySelectorAll('[data-avatar-user][data-has-avatar="1"]').forEach(async node => {
+    try {
+      const response = await fetch('/api/groups/' + encodeURIComponent(groupId) + '/members/' + encodeURIComponent(node.dataset.avatarUser) + '/avatar', {headers:{'X-Telegram-Init-Data':tg?.initData || ''}});
+      if (!response.ok) return; const blob = await response.blob(); if (!node.isConnected) return;
+      const url = URL.createObjectURL(blob); avatarURLs.push(url);
+      const img = document.createElement('img'); img.src = url; img.alt = ''; node.replaceChildren(img);
+    } catch { /* initials remain visible if the photo cannot be fetched */ }
+  });
 }
 
+setTheme(theme);
 applyShell();
 init().catch(error => {
   root.innerHTML = `<div class="card empty">${t('openFailed')}</div>`;

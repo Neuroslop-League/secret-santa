@@ -6,8 +6,11 @@ import { openDatabase } from './db.mjs';
 import { createDomain, escapeHtml } from './domain.mjs';
 import { createCommands, botCommands } from './commands.mjs';
 import { createMiniGames } from './minigames.mjs';
+import { createChatbot, parseGroupCommand } from './groupchat.mjs';
 import { translator, resolveLocale, translate, LOCALES } from './i18n.mjs';
 import { startReminderTimer } from './reminders.mjs';
+import { validAvatarJpeg } from './avatar.mjs';
+import { createActivities } from './activities.mjs';
 
 const token = process.env.BOT_TOKEN;
 const appUrl = process.env.APP_URL?.replace(/\/$/, '');
@@ -19,6 +22,7 @@ if (!appUrl.startsWith('https://') && process.env.NODE_ENV === 'production') thr
 const dbPath = process.env.DATABASE_PATH || './data/santa.sqlite';
 const { db, q, all, run, close: closeDb } = await openDatabase(dbPath);
 const domain = createDomain({ db, q, all, run });
+const activities = createActivities({ db, q, all, run });
 // The mini-game engine is wired up empty on purpose: games are registered here
 // once they exist (see docs/ARCHITECTURE.md), and the API surface below already
 // works for them.
@@ -166,6 +170,46 @@ async function handleApi(req, res, path) {
     throw error(429, 'api.rateLimited');
   }
 
+  // Images are scoped to a game and served only to authenticated members.
+  const avatarMatch = path.match(/^\/api\/groups\/(\d+)\/(?:me\/avatar|members\/(\d+)\/avatar)$/);
+  if (avatarMatch) {
+    const groupId = Number(avatarMatch[1]);
+    try { domain.groupFor(groupId, uid); } catch { throw error(404, 'api.notFound'); }
+    const memberId = avatarMatch[2] ? Number(avatarMatch[2]) : uid;
+    if (avatarMatch[2] && req.method === 'GET') {
+      const row = q('SELECT avatar FROM members WHERE group_id=? AND user_id=?', groupId, memberId);
+      if (!row?.avatar) throw error(404, 'api.notFound');
+      res.writeHead(200, { 'Content-Type': 'image/jpeg', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, no-store', 'Content-Security-Policy': "default-src 'none'; sandbox" });
+      return res.end(Buffer.from(row.avatar));
+    }
+    if (!avatarMatch[2] && req.method === 'DELETE') {
+      run('UPDATE members SET avatar=NULL WHERE group_id=? AND user_id=?', groupId, uid);
+      return json(res, 200, domain.groupView(domain.groupFor(groupId, uid), uid));
+    }
+    if (!avatarMatch[2] && req.method === 'POST') {
+      if ((req.headers['content-type'] || '').toLowerCase().split(';')[0].trim() !== 'image/jpeg') throw error(415, 'api.avatarFormat');
+      const bytes = await new Promise((resolveBody, rejectBody) => {
+        const chunks = []; let size = 0, rejected = false;
+        req.on('data', chunk => {
+          if (rejected) return;
+          size += chunk.length;
+          if (size > 256 * 1024) {
+            rejected = true;
+            chunks.length = 0;
+            rejectBody(error(413, 'api.payloadTooLarge'));
+          } else chunks.push(chunk);
+        });
+        req.on('end', () => { if (!rejected) resolveBody(Buffer.concat(chunks, size)); });
+        req.on('error', rejectBody);
+      });
+      if (!validAvatarJpeg(bytes)) throw error(400, 'api.avatarInvalid');
+      try { domain.groupFor(groupId, uid); } catch { throw error(404, 'api.notFound'); }
+      run('UPDATE members SET avatar=? WHERE group_id=? AND user_id=?', bytes, groupId, uid);
+      return json(res, 200, domain.groupView(domain.groupFor(groupId, uid), uid));
+    }
+    throw error(405, 'api.unsupportedMethod');
+  }
+
   let body = {};
   if (['POST', 'PATCH', 'PUT', 'DELETE'].includes(req.method)) {
     let raw = '';
@@ -192,7 +236,13 @@ async function handleApi(req, res, path) {
   });
   let out;
 
-  if (path === '/api/me' && req.method === 'GET') {
+  const activitiesMatch = path.match(/^\/api\/groups\/(\d+)\/activities$/);
+  if (activitiesMatch) {
+    const id = Number(activitiesMatch[1]);
+    if (req.method === 'GET') out = activities.view(id, uid, res.locale);
+    else if (req.method === 'POST') out = activities.act(id, uid, body, res.locale);
+    else throw error(405, 'api.unsupportedMethod');
+  } else if (path === '/api/me' && req.method === 'GET') {
     out = {
       id: uid,
       username: u.username || null,
@@ -205,6 +255,26 @@ async function handleApi(req, res, path) {
     if (!LOCALES.includes(wanted)) throw error(400, 'api.invalidData');
     domain.setLocale(uid, wanted);
     out = { language: wanted };
+  } else if (path === '/api/invites' && req.method === 'GET') {
+    // Invitations addressed to me, wherever they were issued.
+    out = {
+      invites: domain.invitesFor(uid).map(row => ({
+        game_id: row.group_id,
+        name: row.group_name,
+        organiser: row.inviter_name,
+        organiser_username: row.inviter_username,
+        started: !!row.group_started,
+        created_at: row.created_at,
+      })),
+    };
+  } else if (path === '/api/invites/accept' && req.method === 'POST') {
+    if (!Number.isSafeInteger(body.game_id)) throw error(400, 'api.invalidData');
+    const result = wrap(() => domain.acceptInvite(body.game_id, uid, u.first_name.slice(0, 80)));
+    out = view(domain.groupFor(result.game.id, uid));
+  } else if (path === '/api/invites/decline' && req.method === 'POST') {
+    if (!Number.isSafeInteger(body.game_id)) throw error(400, 'api.invalidData');
+    wrap(() => domain.declineInvite(body.game_id, uid));
+    out = { declined: true, game_id: body.game_id };
   } else if (path === '/api/minigames' && req.method === 'GET') {
     // What the Mini App can offer; empty until a game module is registered.
     out = { games: minigames.list() };
@@ -215,8 +285,7 @@ async function handleApi(req, res, path) {
     const { game } = wrap(() => domain.joinByToken(uid, u.first_name.slice(0, 80), string(body.token, 64, true)));
     out = view(domain.groupFor(game.id, uid));
   } else {
-    const m = path.match(/^\/api\/groups\/(\d+)(?:\/(me|draw|redraw|leave|kick|details|remind|exclude|minigames))?(?:\/(\d+)(?:\/(join|start|finish|act))?)?$/);
-    if (!m) throw error(404, 'api.notFound');
+    const m = path.match(/^\/api\/groups\/(\d+)(?:\/(me|draw|redraw|leave|kick|details|remind|exclude|minigames|invite|invites))?(?:\/(\d+)(?:\/(join|start|finish|act))?)?$/);
     if (!m) throw error(404, 'api.notFound');
     const id = Number(m[1]);
     const game = wrap(() => domain.groupFor(id, uid));
@@ -287,6 +356,21 @@ async function handleApi(req, res, path) {
         })).catch(() => {});
       }
       out = { ...view(domain.groupFor(id, uid)), reminded: missing.length };
+    } else if (action === 'invites' && req.method === 'GET') {
+      // Pending invitations for this game, with names to show in the app.
+      wrap(() => { if (game.owner_id !== uid) throw error(403, 'errors.ownerOnly'); });
+      out = {
+        game_id: id,
+        invites: domain.all(
+          'SELECT i.invitee_id, u.first_name, u.username FROM invites i JOIN users u ON u.id=i.invitee_id WHERE i.group_id=? ORDER BY i.created_at',
+          id,
+        ).map(row => ({ user_id: row.invitee_id, name: row.first_name, username: row.username })),
+      };
+    } else if (action === 'invite' && req.method === 'POST') {
+      // The organiser names a person; they join only after accepting.
+      if (!Number.isSafeInteger(body.user_id)) throw error(400, 'api.memberIdRequired');
+      wrap(() => domain.inviteMember(id, uid, body.user_id));
+      out = view(domain.groupFor(id, uid));
     } else if (action === 'minigames' && req.method === 'GET') {
       // Rounds are local to this game and visible only to its members.
       out = { games: minigames.list(), rounds: minigames.roundsOf(id, uid) };
@@ -314,7 +398,7 @@ const CSP = [
   "default-src 'self'",
   "script-src 'self' https://telegram.org",
   "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data:",
+  "img-src 'self' data: blob:",
   "connect-src 'self'",
   "frame-ancestors https://web.telegram.org https://*.telegram.org",
   "base-uri 'none'",
@@ -397,6 +481,14 @@ server.listen(Number(process.env.PORT || 3000), '0.0.0.0', () => console.log(tra
 
 // --- Bot --------------------------------------------------------------------
 const commands = createCommands({ domain, botUsername, notify });
+// Group chats get their own, deliberately narrow command layer.
+const chatbot = createChatbot({
+  domain,
+  botUsername,
+  notify,
+  localeOf: from => resolveLocale(domain.localeOf(from.id), from.language_code),
+  userOf: from => { const user = botUser(from); return { id: user.id, name: user.name }; },
+});
 
 // Bot rate limit (commands and button presses alike).
 const BOT_LIMIT = { max: Number(process.env.BOT_RATE_LIMIT || 20), windowMs: 60000 };
@@ -447,14 +539,27 @@ async function handleUpdate(update) {
   const message = update.message;
   const from = message?.from;
   if (!from || typeof message.text !== 'string') return;
-  // Games are personal: in groups and channels the bot stays silent so that a
-  // recipient is never revealed to the whole chat.
-  if (message.chat?.type !== 'private') return;
+  const chat = message.chat || {};
+  const inGroup = chat.type === 'group' || chat.type === 'supergroup';
+
   const isCommand = message.text.trimStart().startsWith('/');
   if (isCommand && botRateLimited(from.id)) {
     await notify(from.id, translate(botLocale(from), 'api.botCommandRateLimited')).catch(() => {});
     return;
   }
+
+  // Group chats are supported, but only for the things that are safe in public:
+  // creating a game, seeing who is in it, inviting and drawing. Recipients,
+  // wishes and personal settings are answered in a private chat instead, so a
+  // draw never reveals anybody's present to the whole group.
+  if (inGroup) {
+    const { command, args } = parseGroupCommand(message.text);
+    const reply = await chatbot.handle({ command, args, from, chat, text: message.text });
+    if (reply) await notify(chat.id, reply.text, reply.keyboard, { label: 'group' }).catch(() => {});
+    return;
+  }
+  if (chat.type !== 'private') return;
+
   const result = commands.handleText(botUser(from), message.text);
   if (result) await sendResult(from.id, result);
   else if (!isCommand) await notify(from.id, translate(botLocale(from), 'bot.notUnderstood')).catch(() => {});

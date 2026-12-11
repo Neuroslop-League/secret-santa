@@ -106,12 +106,13 @@ test('the Mini App ships a language switch wired to both dictionaries', async ()
   const html = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
   // i18n.js must load before app.js, and both must be deferred local scripts.
   const scripts = [...html.matchAll(/<script defer src="([^"]+)"><\/script>/g)].map(match => match[1]);
-  assert.deepEqual(scripts, ['/snow.js', '/i18n.js', '/app.js']);
-  assert.match(html, /id="lang-switch"/);
-  assert.match(html, /data-lang="ru"/);
-  assert.match(html, /data-lang="en"/);
+  assert.deepEqual(scripts, ['/snow.js', '/i18n.js', '/activities.js', '/app.js']);
+  assert.match(html, /id="settings-open"/);
+  const app = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+  assert.match(app, /data-lang="ru"/);
+  assert.match(app, /data-lang="en"/);
   const css = await readFile(new URL('../public/style.css', import.meta.url), 'utf8');
-  assert.match(css, /\.lang-switch/);
+  assert.match(css, /\.settings-languages/);
   assert.match(css, /aria-pressed="true"/);
 });
 
@@ -131,9 +132,9 @@ async function runApp() {
   const root = makeElement('app');
   const notice = makeElement('notice');
   const switchButton = (lang) => ({ dataset: { lang }, setAttribute() {}, });
-  for (const id of ['lang-switch', 'brand-title', 'brand-tagline', 'footer-text']) elements.set(id, makeElement(id));
+  for (const id of ['settings-open', 'brand-title', 'brand-tagline', 'footer-text', 'nav-games', 'nav-settings', 'nav-badge']) elements.set(id, makeElement(id));
   const document = {
-    title: '', documentElement: { lang: '' },
+    title: '', documentElement: { lang: '', dataset: {} }, querySelector: () => null,
     getElementById: id => (id === 'app' ? root : id === 'notice' ? notice : (elements.get(id) ?? null)),
     querySelectorAll: () => [switchButton('ru'), switchButton('en')],
     addEventListener() {},
@@ -160,7 +161,7 @@ async function runApp() {
       setItem: (key, value) => storage.set(key, value),
     },
     location: { search: '?lang=en' },
-    URLSearchParams,
+    URLSearchParams, URL,
     fetch: async (url, options = {}) => {
       calls.fetched.push({ url, method: options.method || 'GET' });
       if (url.startsWith('/api/me')) {
@@ -171,7 +172,7 @@ async function runApp() {
       }
       return { ok: false, json: async () => ({ error: 'Nope' }) };
     },
-    setTimeout, clearTimeout, Promise, Date, Math, String, Number, Object, Array, JSON, Error, RegExp,
+    setTimeout, clearTimeout, setInterval: () => 1, clearInterval: () => {}, Promise, Date, Math, String, Number, Object, Array, JSON, Error, RegExp,
   };
   sandbox.window.window = sandbox.window;
   sandbox.window.document = document;
@@ -185,7 +186,7 @@ async function runApp() {
   vm.runInContext(app, context, { filename: 'app.js' });
   // Let the async init() chain run to completion.
   for (let i = 0; i < 20; i += 1) await new Promise(resolve => setImmediate(resolve));
-  return { calls, root, document, sandbox, storage };
+  return { calls, root, document, sandbox, storage, context, elements };
 }
 
 test('the app boots in a browser without Telegram and detects the language', async () => {
@@ -195,4 +196,132 @@ test('the app boots in a browser without Telegram and detects the language', asy
   // Without initData the app explains how to open it, in the detected language.
   assert.match(scene.root.innerHTML, /Open the app through the Telegram bot/);
   assert.equal(scene.calls.fetched.length, 0, 'no API call is made without Telegram');
+});
+
+
+test('settings shows both languages and keeps profile draft when returning', async () => {
+  const scene = await runApp();
+  const name = {value:'Draft name'}, wish = {value:'Draft wish'};
+  scene.elements.set('profile-name', name); scene.elements.set('profile-wish', wish);
+  vm.runInContext("currentScreen = async () => { document.getElementById('profile-name').value = 'old'; document.getElementById('profile-wish').value = 'old'; }", scene.context);
+  scene.elements.set('settings-back', { addEventListener(type, fn) { this.handler = fn; } });
+  scene.elements.get('settings-open').listeners.click();
+  assert.match(scene.root.innerHTML, /data-lang="ru"/);
+  assert.match(scene.root.innerHTML, /data-lang="en"/);
+  await scene.elements.get('settings-back').handler();
+  assert.equal(name.value, 'Draft name'); assert.equal(wish.value, 'Draft wish');
+});
+
+test('language persists only after server confirms it', async () => {
+  const scene = await runApp();
+  vm.runInContext("me = {id: 1, language: 'en'}", scene.context);
+  scene.sandbox.fetch = async () => ({ok:false,json:async()=>({error:'offline'})});
+  await assert.rejects(vm.runInContext("setLanguage('ru')", scene.context));
+  assert.equal(scene.document.documentElement.lang, 'en');
+  assert.equal(scene.storage.get('santa-lang'), undefined);
+  scene.sandbox.fetch = async () => ({ok:true,json:async()=>({language:'ru'})});
+  await vm.runInContext("setLanguage('ru')", scene.context);
+  assert.equal(scene.document.documentElement.lang, 'ru');
+  assert.equal(scene.storage.get('santa-lang'), 'ru');
+});
+
+test('settings preserves a new game name', async () => {
+  const scene = await runApp();
+  const name = {value: 'Winter friends'};
+  scene.elements.set('group-name', name);
+  scene.elements.set('settings-back', { addEventListener(type, fn) { this.handler = fn; } });
+  vm.runInContext("currentScreen = async () => { document.getElementById('group-name').value = ''; }", scene.context);
+  scene.elements.get('settings-open').listeners.click();
+  await scene.elements.get('settings-back').handler();
+  assert.equal(name.value, 'Winter friends');
+});
+
+test('theme defaults to dark and can be saved and changed', async () => {
+  const scene = await runApp();
+  assert.equal(scene.document.documentElement.dataset.theme, 'dark');
+  vm.runInContext("setTheme('light')", scene.context);
+  assert.equal(scene.document.documentElement.dataset.theme, 'light');
+  assert.equal(scene.storage.get('santa-theme'), 'light');
+  vm.runInContext("setTheme('dark')", scene.context);
+  assert.equal(scene.document.documentElement.dataset.theme, 'dark');
+});
+
+test('five tree levels have distinct seasonal decorations', async () => {
+  const source = await readFile(new URL('../public/activities.js', import.meta.url), 'utf8');
+  const context = vm.createContext({});
+  vm.runInContext(source, context);
+  const trees = [1,2,3,4,5].map(level => vm.runInContext(`renderTree(${level})`,context));
+  assert.equal(new Set(trees).size, 5);
+  assert.doesNotMatch(trees[1], /#a52433/);
+  assert.match(trees[2], /#a52433/);
+  assert.match(trees[4], /#e4ba5d/);
+});
+
+test('zero pending badge is hidden and nonzero badge is labelled', async () => {
+  const scene = await runApp();
+  const zero = vm.runInContext('pendingBadge(0, 4)', scene.context);
+  const one = vm.runInContext('pendingBadge(1, 4)', scene.context);
+  assert.match(zero, /\shidden\s/);
+  assert.doesNotMatch(one, /\shidden\s/);
+  assert.match(one, /aria-label=/);
+  const css = await readFile(new URL('../public/style.css', import.meta.url), 'utf8');
+  assert.match(css, /\.pending-badge\[hidden\]\s*\{\s*display\s*:\s*none/);
+});
+
+
+test('mobile games navigation respects the current group across settings', async () => {
+  const scene = await runApp();
+  vm.runInContext("me = {id: 1}; currentGroupId = 42; settingsVisible = false; onActivities = false; globalThis.openActivities = async id => { globalThis.openedGroup = id; };", scene.context);
+  scene.elements.get('nav-games').listeners.click();
+  assert.equal(scene.sandbox.openedGroup, 42);
+  vm.runInContext("settingsVisible = true; onActivities = true;", scene.context);
+  scene.sandbox.openedGroup = null;
+  scene.elements.get('nav-games').listeners.click();
+  assert.equal(scene.sandbox.openedGroup, 42);
+  vm.runInContext("currentGroupId = null; chooseActivityGroup = async () => { globalThis.openedChoice = true; };", scene.context);
+  scene.elements.get('nav-games').listeners.click();
+  assert.equal(scene.sandbox.openedChoice, true);
+});
+
+test('desktop settings hover and mobile mini-games layout have dedicated styles', async () => {
+  const css = await readFile(new URL('../public/style.css', import.meta.url), 'utf8');
+  assert.match(css, /\.settings-link:hover\s*\{/);
+  assert.match(css, /@media\(max-width:680px\)\s*\{\s*\.activities-promo\s*\{display:none/);
+  assert.match(css, /winter-forest\.png/);
+});
+
+test('mobile return from settings restores the mini-game draft', async () => {
+  const scene = await runApp();
+  vm.runInContext(`me = {id: 1}; currentGroupId = 42; onActivities = true; currentScreen = async () => { settingsVisible = false; globalThis.returnedToActivities = true; }; globalThis.saveActivityDrafts = () => ['draft']; globalThis.restoreActivityDrafts = value => { globalThis.restoredDraft = value[0]; };`, scene.context);
+  scene.elements.get('nav-settings').listeners.click();
+  scene.elements.get('nav-games').listeners.click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(scene.sandbox.returnedToActivities, true);
+  assert.equal(scene.sandbox.restoredDraft, 'draft');
+});
+
+test('group profile draft stays scoped to the group', async () => {
+  const scene = await runApp();
+  const name = {value: 'New name'}, wish = {value: 'New wish'};
+  scene.elements.set('profile-name', name); scene.elements.set('profile-wish', wish);
+  vm.runInContext('currentGroupId = 42; captureGroupDraft()', scene.context);
+  name.value = 'old'; wish.value = 'old';
+  vm.runInContext('restoreGroupDraft(43)', scene.context);
+  assert.equal(name.value, 'old');
+  vm.runInContext('restoreGroupDraft(42)', scene.context);
+  assert.equal(name.value, 'New name'); assert.equal(wish.value, 'New wish');
+});
+
+test('group profile survives settings then games and return to the group', async () => {
+  const scene = await runApp();
+  const name={value:'Fresh name'}, wish={value:'Fresh wish'};
+  scene.elements.set('profile-name',name); scene.elements.set('profile-wish',wish);
+  vm.runInContext(`me = {id: 1}; currentGroupId = 42; onActivities = false; currentScreen = async () => {}; globalThis.openActivities = async id => { globalThis.openedGroup = id; };`,scene.context);
+  scene.elements.get('nav-settings').listeners.click();
+  scene.elements.delete('profile-name'); scene.elements.delete('profile-wish');
+  scene.elements.get('nav-games').listeners.click();
+  assert.equal(scene.sandbox.openedGroup,42);
+  name.value='old'; wish.value='old'; scene.elements.set('profile-name',name); scene.elements.set('profile-wish',wish);
+  vm.runInContext('restoreGroupDraft(42)',scene.context);
+  assert.equal(name.value,'Fresh name'); assert.equal(wish.value,'Fresh wish');
 });

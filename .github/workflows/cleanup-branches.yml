@@ -1,0 +1,129 @@
+name: Cleanup branches
+
+# Deleting a branch when its pull request merges is normally a repository
+# setting, but not every install can reach it (the API refuses the change for
+# some tokens). This workflow does the same job in the repository itself, and
+# also covers branches that are closed without merging.
+#
+# One rule for every trigger, so the two paths can never disagree:
+#   * never touch the default branch or another long-lived branch;
+#   * never touch a session branch of the Arena assistant (see PROTECTED_PREFIXES);
+#   * only branches whose pull request is MERGED or CLOSED — an open pull
+#     request keeps its branch;
+#   * and only when the branch adds nothing: either its tip is already in the
+#     default branch, or it has no commits of its own (a stale or empty branch).
+# A closed pull request with unique commits keeps its branch, because deleting
+# it would silently lose work.
+
+on:
+  pull_request:
+    types: [closed]
+  schedule:
+    # Weekly sweep: catches branches left behind when a pull request was closed
+    # while Actions was unavailable.
+    - cron: '0 4 * * 1'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Only report what would be deleted'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  pull-requests: read
+
+concurrency:
+  group: cleanup-branches
+  cancel-in-progress: false
+
+jobs:
+  delete:
+    name: Delete merged and closed branches
+    runs-on: ubuntu-latest
+    steps:
+      # Full history: "is this branch already merged?" is answered with git.
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Delete branches that add nothing
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          DEFAULT: ${{ github.event.repository.default_branch }}
+          EVENT: ${{ github.event_name }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          FROM_FORK: ${{ github.event.pull_request.head.repo.fork }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || 'false' }}
+        run: |
+          set -euo pipefail
+          git fetch --prune origin "+refs/heads/*:refs/remotes/origin/*"
+
+          # Branch names that are never deleted, whatever their pull request says.
+          protected=" ${DEFAULT} main master develop "
+          # Prefixes kept on purpose: "arena/" branches are sessions of the
+          # assistant, and the session loses its context if the branch vanishes.
+          # Remove "arena/" here if they should be cleaned up as well.
+          PROTECTED_PREFIXES="arena/"
+          is_protected() {
+            case "$protected" in *" $1 "*) return 0 ;; esac
+            for prefix in $PROTECTED_PREFIXES; do
+              case "$1" in "$prefix"*) return 0 ;; esac
+            done
+            return 1
+          }
+
+          # delete_if_disposable <branch>: decides and (unless dry run) deletes.
+          delete_if_disposable() {
+            branch=$1
+            if is_protected "$branch"; then echo "keep $branch (protected)"; return 0; fi
+            if ! git rev-parse --verify --quiet "origin/$branch" >/dev/null; then
+              echo "skip $branch (no such branch)"; return 0
+            fi
+
+            state=$(gh pr list --repo "$REPO" --head "$branch" --state all \
+              --json state --jq '.[0].state // "NONE"' 2>/dev/null || echo NONE)
+
+            case "$state" in
+              OPEN)
+                echo "keep $branch (open pull request)"; return 0 ;;
+              MERGED|CLOSED) : ;;
+              *)
+                echo "keep $branch (no pull request)"; return 0 ;;
+            esac
+
+            if git merge-base --is-ancestor "origin/$branch" "origin/$DEFAULT"; then
+              reason="$state, already in $DEFAULT"
+            else
+              ahead=$(git rev-list --count "origin/$DEFAULT..origin/$branch" 2>/dev/null || echo 1)
+              if [ "$ahead" != "0" ]; then
+                # Work that is not in the default branch is never thrown away.
+                echo "keep $branch ($state, but $ahead commits of its own)"; return 0
+              fi
+              reason="$state, no commits of its own"
+            fi
+
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "would delete $branch ($reason)"; return 0
+            fi
+            if gh api -X DELETE "repos/$REPO/git/refs/heads/$branch" >/dev/null 2>&1; then
+              echo "deleted $branch ($reason)"
+            else
+              echo "could not delete $branch (protected or already gone)"
+            fi
+          }
+
+          if [ "$EVENT" = "pull_request" ]; then
+            # A branch in a fork is not ours to delete.
+            if [ "$FROM_FORK" = "true" ]; then
+              echo "Branch $BRANCH lives in a fork; nothing to delete here."
+              exit 0
+            fi
+            delete_if_disposable "$BRANCH"
+          else
+            git for-each-ref --format='%(refname:short)' refs/remotes/origin \
+              | grep -vx 'origin/HEAD' \
+              | sed 's#^origin/##' \
+              | while read -r branch; do delete_if_disposable "$branch"; done
+          fi

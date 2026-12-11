@@ -74,5 +74,50 @@ for file in server/*.mjs scripts/db-snapshot.mjs; do
   if node --check "$file" 2>/dev/null; then ok "$file"; else bad "$file"; fi
 done
 
+step 'env file parsing'
+# env_file_get must return the value itself: a quoted value used to come back as
+# "x"x", which silently broke every re-run of the installer.
+env_tmp=$(mktemp -d)
+printf 'BOT_TOKEN="1:REAL"\r\nTELEGRAM_ADMIN_CHAT_ID=-100123\nPLAIN=value\n' > "$env_tmp/sample.env"
+parsed=$(
+  set -e
+  . deploy/lib.sh
+  printf '%s|%s|%s\n' \
+    "$(env_file_get BOT_TOKEN "$env_tmp/sample.env")" \
+    "$(env_file_get TELEGRAM_ADMIN_CHAT_ID "$env_tmp/sample.env")" \
+    "$(env_file_get PLAIN "$env_tmp/sample.env")"
+)
+if [ "$parsed" = '1:REAL|-100123|value' ]; then ok 'quoted, CRLF and plain values read correctly'; else bad "env_file_get returned '$parsed'"; fi
+
+# A missing key must fail rather than print an empty line.
+if ( set -e; . deploy/lib.sh; env_file_get ABSENT "$env_tmp/sample.env" ) >/dev/null 2>&1; then
+  bad 'env_file_get succeeds for a missing key'
+else
+  ok 'missing key is an error'
+fi
+rm -rf "$env_tmp"
+
+step 'installer dry run'
+# The installer is executed end to end in --dry-run: it must parse its options,
+# validate them and finish without touching the host.
+if [ "$(id -u)" -eq 0 ]; then
+  dry=$(./deploy/install.sh --domain santa.example.com --bot-token 1:TEST \
+        --bot-username test_bot --tls none --dry-run 2>&1) && dry_rc=0 || dry_rc=$?
+  if [ "$dry_rc" -eq 0 ] && printf '%s' "$dry" | grep -q 'Готово'; then
+    ok 'dry run completes'
+  else
+    bad 'dry run failed'; printf '%s\n' "$dry" | tail -5
+  fi
+  # Validation must reject a contradictory combination instead of installing it.
+  if ./deploy/install.sh --domain santa.example.com --bot-token 1:TEST \
+       --bot-username test_bot --tls none --dry-run --app-url https://santa.example.com >/dev/null 2>&1; then
+    bad 'dry run accepts --tls none with an https APP_URL'
+  else
+    ok 'contradictory TLS/APP_URL rejected'
+  fi
+else
+  printf '  skip  dry run needs root (run with sudo to include it)\n'
+fi
+
 if [ "$fail" -eq 0 ]; then printf '\nAll deployment checks passed.\n'; else printf '\nSome checks failed.\n'; fi
 exit "$fail"

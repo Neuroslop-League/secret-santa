@@ -159,6 +159,8 @@ test('an existing database is migrated in place without losing data', async () =
   assert.equal(game.budget, '');
   assert.equal(game.deadline_at, null);
   assert.equal(handle.q('SELECT wish FROM members WHERE group_id=1').wish, 'Плед');
+  assert.ok(handle.all('PRAGMA table_info(members)').some(column => column.name === 'avatar'));
+  assert.equal(handle.q('SELECT avatar FROM members WHERE group_id=1').avatar, null);
   // Re-running the migration is a no-op.
   migrate(handle.db);
   handle.close();
@@ -243,4 +245,117 @@ test('notifications follow each recipient language, not the actor language', asy
   domain.setLocale(2, 'ru');
   assert.equal(domain.localeOf(2), 'ru');
   assert.equal(domain.localeOf(999), null, 'a missing user has no language');
+});
+
+test('an invitation becomes membership only after the invitee accepts', async () => {
+  const { handle, domain, user } = await fresh();
+  for (const id of [1, 2, 3]) user(id, `U${id}`, `u${id}`);
+  const game = domain.createGame(1, 'A', 'Игра');
+
+  domain.inviteMember(game.id, 1, 2);
+  assert.equal(domain.memberOf(game.id, 2), undefined, 'invited is not a member yet');
+  assert.deepEqual(domain.invitesFor(2).map(row => row.group_id), [game.id]);
+
+  const accepted = domain.acceptInvite(game.id, 2, 'U2');
+  assert.equal(accepted.joined, true);
+  assert.ok(domain.memberOf(game.id, 2), 'accepting makes them a member');
+  assert.deepEqual(domain.invitesFor(2), [], 'the invitation is consumed');
+
+  // A consumed invitation cannot be accepted twice.
+  assert.throws(() => domain.acceptInvite(game.id, 2, 'U2'), err => err.code === 'errors.inviteNotFound');
+  // Declining a foreign invitation is a 404 as well.
+  assert.throws(() => domain.declineInvite(game.id, 3), err => err.code === 'errors.inviteNotFound');
+  assert.equal(handle.q('SELECT COUNT(*) AS n FROM members WHERE group_id=?', game.id).n, 2);
+});
+
+test('invitations are owner-only and refuse duplicates and strangers', async () => {
+  const { domain, user } = await fresh();
+  for (const id of [1, 2, 3]) user(id, `U${id}`, `u${id}`);
+  const game = domain.createGame(1, 'A', 'Игра');
+  domain.addMember(game.id, 3, 'U3');
+
+  // Only the organiser may invite.
+  assert.throws(() => domain.inviteMember(game.id, 3, 2), err => err.code === 'errors.ownerOnly');
+  // Somebody who never opened the bot cannot be invited: Telegram would refuse.
+  assert.throws(() => domain.inviteMember(game.id, 1, 999), err => err.code === 'errors.inviteeUnknown');
+  // Inviting yourself is pointless and rejected.
+  assert.throws(() => domain.inviteMember(game.id, 1, 1), err => err.code === 'errors.inviteSelf');
+  // Existing members are not invited again.
+  assert.throws(() => domain.inviteMember(game.id, 1, 3), err => err.code === 'errors.alreadyMember');
+
+  // Inviting twice is idempotent rather than an error.
+  domain.inviteMember(game.id, 1, 2);
+  domain.inviteMember(game.id, 1, 2);
+  assert.equal(domain.invitesFor(2).length, 1);
+
+  // Withdrawing removes it.
+  domain.withdrawInvite(game.id, 1, 2);
+  assert.deepEqual(domain.invitesFor(2), []);
+});
+
+test('the draw cancels outstanding invitations and they cannot be accepted later', async () => {
+  const { domain, user } = await fresh();
+  for (const id of [1, 2, 3]) user(id, `U${id}`, `u${id}`);
+  const game = domain.createGame(1, 'A', 'Игра');
+  domain.addMember(game.id, 2, 'U2');
+  domain.inviteMember(game.id, 1, 3);
+  assert.equal(domain.invitesFor(3).length, 1);
+
+  domain.draw(game.id, 1, {});
+  assert.deepEqual(domain.invitesFor(3), [], 'the draw clears pending invitations');
+  assert.throws(() => domain.acceptInvite(game.id, 3, 'U3'), err => err.code === 'errors.inviteNotFound');
+  // And nobody can be invited into a started game.
+  assert.throws(() => domain.inviteMember(game.id, 1, 3), err => err.code === 'errors.inviteAfterDraw');
+});
+
+test('leaving or being removed drops the invitations a member sent or received', async () => {
+  const { domain, user } = await fresh();
+  for (const id of [1, 2, 3, 4]) user(id, `U${id}`, `u${id}`);
+  const game = domain.createGame(1, 'A', 'Игра');
+  domain.addMember(game.id, 2, 'U2');
+  domain.inviteMember(game.id, 1, 3);
+  domain.inviteMember(game.id, 1, 4);
+
+  domain.kick(game.id, 1, 2); // unrelated member: invitations survive
+  assert.equal(domain.invitesFor(3).length, 1);
+  domain.leave(game.id, 1); // the organiser leaves: their invitations go
+  assert.deepEqual(domain.invitesFor(3), []);
+  assert.deepEqual(domain.invitesFor(4), []);
+});
+
+test('a game can be bound to a chat and refuses a second, different chat', async () => {
+  const { domain, user } = await fresh();
+  user(1, 'U1', 'u1');
+  const game = domain.createGame(1, 'A', 'Чат-игра');
+  assert.equal(game.chat_id ?? null, null);
+
+  domain.attachChat(game.id, -100500, 'Друзья');
+  const bound = domain.findGame(game.id);
+  assert.equal(Number(bound.chat_id), -100500);
+  assert.equal(bound.chat_title, 'Друзья');
+  assert.equal(Number(domain.gameForChat(-100500).id), game.id);
+  assert.equal(domain.gameForChat(-999), undefined);
+
+  // Binding again to the same chat is harmless, a different chat is an error.
+  domain.attachChat(game.id, -100500, 'Друзья');
+  assert.throws(() => domain.attachChat(game.id, -777, 'Другие'), err => err.code === 'errors.gameInOtherChat');
+});
+
+test('chat-bound games can verify who belongs to the chat', async () => {
+  const { domain, user } = await fresh();
+  for (const id of [1, 2]) user(id, `U${id}`, `u${id}`);
+  const game = domain.createGame(1, 'A', 'Чат');
+  domain.attachChat(game.id, -42, 'Чат');
+
+  // Unknown membership (an empty list) is not treated as "nobody": Telegram does
+  // not expose the member list, so the check must not block everybody.
+  assert.equal(domain.assertChatMember(domain.findGame(game.id), 2, []), true);
+  assert.equal(domain.assertChatMember(domain.findGame(game.id), 2, [1, 2]), true);
+  assert.throws(
+    () => domain.assertChatMember(domain.findGame(game.id), 2, [1]),
+    err => err.code === 'errors.notInChat' && err.status === 403,
+  );
+  // A game without a chat imposes no such restriction.
+  const free = domain.createGame(2, 'U2', 'Свободная');
+  assert.equal(domain.assertChatMember(free, 2, [1]), true);
 });

@@ -457,6 +457,154 @@ paths:
         '409':
           $ref: '#/components/responses/Conflict'
 
+  /api/groups/{id}/invite:
+    parameters:
+      - $ref: '#/components/parameters/GameId'
+    post:
+      tags: [Membership]
+      summary: Пригласить человека в игру
+      description: >
+        Только организатор и только до жеребьёвки. Приглашённый становится
+        участником лишь после того, как нажмёт «Принять» в личном чате с ботом.
+        Повторный вызов для того же человека приглашение не дублирует.
+      operationId: inviteMember
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [user_id]
+              properties:
+                user_id:
+                  type: integer
+                  description: Telegram ID человека, который уже открывал бота
+      responses:
+        '200':
+          description: Игра после создания приглашения
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Group'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Игры нет, нет доступа или `errors.inviteeUnknown`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/groups/{id}/invites:
+    parameters:
+      - $ref: '#/components/parameters/GameId'
+    get:
+      tags: [Membership]
+      summary: Ожидающие приглашения игры
+      description: Кого пригласили, но кто ещё не ответил. Только организатор.
+      operationId: listGameInvites
+      responses:
+        '200':
+          description: Список ожидающих приглашений
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameInvites'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/invites:
+    get:
+      tags: [Membership]
+      summary: Мои приглашения
+      description: Приглашения, адресованные текущему пользователю, по всем играм.
+      operationId: listMyInvites
+      responses:
+        '200':
+          description: Приглашения пользователя
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MyInvites'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/invites/accept:
+    post:
+      tags: [Membership]
+      summary: Принять приглашение
+      description: >
+        Добавляет пользователя в игру. Если приглашение отозвано, уже принято или
+        аннулировано жеребьёвкой — `404 errors.inviteNotFound`.
+      operationId: acceptInvite
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [game_id]
+              properties:
+                game_id:
+                  type: integer
+      responses:
+        '200':
+          description: Игра, в которую вступили
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Group'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/invites/decline:
+    post:
+      tags: [Membership]
+      summary: Отклонить приглашение
+      operationId: declineInvite
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [game_id]
+              properties:
+                game_id:
+                  type: integer
+      responses:
+        '200':
+          description: Приглашение отклонено
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  declined:
+                    type: boolean
+                  game_id:
+                    type: integer
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
   /api/minigames:
     get:
       tags: [MiniGames]
@@ -743,6 +891,46 @@ components:
             $ref: '#/components/schemas/Error'
 
   schemas:
+    GameInvites:
+      type: object
+      properties:
+        game_id:
+          type: integer
+        invites:
+          type: array
+          items:
+            type: object
+            properties:
+              user_id:
+                type: integer
+              name:
+                type: string
+              username:
+                type: string
+                nullable: true
+
+    MyInvites:
+      type: object
+      properties:
+        invites:
+          type: array
+          items:
+            type: object
+            properties:
+              game_id:
+                type: integer
+              name:
+                type: string
+              organiser:
+                type: string
+              organiser_username:
+                type: string
+                nullable: true
+              started:
+                type: boolean
+              created_at:
+                type: string
+                format: date-time
     Health:
       type: object
       required: [status, uptime, polling, last_poll_at]
@@ -851,6 +1039,9 @@ components:
         - members
         - exclusions
         - recipient
+        - chat_id
+        - chat_title
+        - pending_invites
       properties:
         id:
           type: integer
@@ -967,6 +1158,18 @@ components:
           type: boolean
           default: false
           description: true — снять ограничение
+
+        chat_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: Чат Telegram, за которым закреплена игра (если она создана в группе)
+        chat_title:
+          type: string
+          nullable: true
+        pending_invites:
+          type: integer
+          description: Сколько человек приглашены, но ещё не ответили
 
     DeletedGame:
       type: object

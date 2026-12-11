@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ru">
+<html lang="ru" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
@@ -9,15 +9,17 @@
   <link rel="stylesheet" href="/style.css">
   <script defer src="/snow.js"></script>
   <script defer src="/i18n.js"></script>
+  <script defer src="/activities.js"></script>
   <script defer src="/app.js"></script>
 </head>
 <body>
   <canvas id="snow" aria-hidden="true"></canvas>
   <main class="app">
-    <header class="brand"><div class="mark" aria-hidden="true">✳</div><div><strong id="brand-title">Тайный Санта</strong><small id="brand-tagline">Время дарить радость</small></div><div class="lang-switch" id="lang-switch" role="group" aria-label="Язык / Language"><button type="button" data-lang="ru" aria-pressed="true">RU</button><button type="button" data-lang="en" aria-pressed="false">EN</button></div></header>
+    <header class="brand"><div class="mark" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v20M3.3 7l17.4 10M3.3 17L20.7 7M9 4.5l3 2 3-2M9 19.5l3-2 3 2M4.6 10l3-1 .4-3M19.4 14l-3 1-.4 3M4.6 14l3 1 .4 3M19.4 10l-3-1-.4-3"/></svg></div><div><strong id="brand-title">Тайный Санта</strong><small id="brand-tagline">Время дарить радость</small></div><button type="button" class="settings-link" id="settings-open" aria-label="Настройки"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M9.6 3.5l.5-1h3.8l.5 1 .4 1.7 1.5.6 1.5-.9 1.1-.3 2.7 2.7-.3 1.1-.9 1.5.6 1.5 1.7.4 1 .5v3.8l-1 .5-1.7.4-.6 1.5.9 1.5.3 1.1-2.7 2.7-1.1-.3-1.5-.9-1.5.6-.4 1.7-.5 1h-3.8l-.5-1-.4-1.7-1.5-.6-1.5.9-1.1.3-2.7-2.7.3-1.1.9-1.5-.6-1.5-1.7-.4-1-.5v-3.8l1-.5 1.7-.4.6-1.5-.9-1.5-.3-1.1 2.7-2.7 1.1.3 1.5.9 1.5-.6z" transform="translate(1 1) scale(.91)"/></svg></button></header>
     <div id="notice" class="notice" role="status" hidden></div>
-    <div id="app" aria-live="polite"><div class="loading">Готовим праздник…</div></div>
-    <footer id="footer"><span id="footer-text">С любовью и немного магии</span> <span aria-hidden="true">✳</span></footer>
+    <div id="app" aria-live="polite"><div class="loading"><span class="loading-flake" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v20M3.3 7l17.4 10M3.3 17L20.7 7M9 4.5l3 2 3-2M9 19.5l3-2 3 2M4.6 10l3-1 .4-3M19.4 14l-3 1-.4 3M4.6 14l3 1 .4 3M19.4 10l-3-1-.4-3"/></svg></span>Готовим праздник…</div></div>
+    <nav id="mobile-nav" class="mobile-nav" aria-label="Навигация"><button id="nav-games" type="button" class="nav-item"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 8h10c2 0 3 1 3.6 3.2l1 4.2c.4 1.8-1.5 3.1-3 2l-2.3-1.8H7.7l-2.3 1.8c-1.5 1.1-3.4-.2-3-2l1-4.2C4 9 5 8 7 8zM7 11v4m-2-2h4m6-1h.01M18 14h.01"/></svg><span id="nav-games-label">Игры</span><span id="nav-badge" class="nav-badge" hidden></span></button><button id="nav-settings" type="button" class="nav-item"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M9.6 3.5l.5-1h3.8l.5 1 .4 1.7 1.5.6 1.5-.9 1.1-.3 2.7 2.7-.3 1.1-.9 1.5.6 1.5 1.7.4 1 .5v3.8l-1 .5-1.7.4-.6 1.5.9 1.5.3 1.1-2.7 2.7-1.1-.3-1.5-.9-1.5.6-.4 1.7-.5 1h-3.8l-.5-1-.4-1.7-1.5-.6-1.5.9-1.1.3-2.7-2.7.3-1.1.9-1.5-.6-1.5-1.7-.4-1-.5v-3.8l1-.5 1.7-.4.6-1.5-.9-1.5-.3-1.1 2.7-2.7 1.1.3 1.5.9 1.5-.6z" transform="translate(1 1) scale(.91)"/></svg><span id="nav-settings-label">Настройки</span></button></nav>
+    <footer id="footer"><span id="footer-text">С любовью и немного магии</span></footer>
   </main>
 </body>
 </html>

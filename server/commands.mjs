@@ -41,13 +41,15 @@ const reply = (text, keyboard) => ({ text: truncate(text), keyboard });
 
 export function createCommands({ domain, botUsername, notify = () => Promise.resolve() }) {
   const {
-    q,
+    q, all,
     findGame, memberOf, membersOf, gamesOf,
     createGame, joinByToken, updateProfile,
     leave, kick, resolveMember,
     updateDetails, draw: domainDraw, redraw: domainRedraw,
     addExclusion, removeExclusion, exclusionNames,
     formatDeadline, parseDeadline, localeOf, setLocale,
+    inviteMember, withdrawInvite, invitesFor, acceptInvite, declineInvite,
+    gameForChat, gamesForChat, attachChat,
   } = domain;
 
   // The language of the person being answered. Explicit choice first, then the
@@ -80,6 +82,32 @@ export function createCommands({ domain, botUsername, notify = () => Promise.res
   // Errors arrive with a catalogue key; hints replace the wording for the cases
   // users actually hit, already translated by the caller.
   const failFor = userId => (err, hints = {}) => reply(escapeHtml(hints[err.status] || localizeError(err, userId)));
+
+  // Translator for somebody else (the invitee), so an invitation arrives in
+  // their language rather than the organiser's.
+  const t2 = userId => translator(langOf(userId));
+
+  // Accept/Decline buttons for one invitation.
+  const inviteKeyboard = (userId, gameId) => [[
+    { text: t2(userId)('bot.acceptButton'), callback_data: `ia:${gameId}` },
+    { text: t2(userId)('bot.declineButton'), callback_data: `id:${gameId}` },
+  ]];
+
+  // Resolve an /add argument: @username, a numeric Telegram id, or a forwarded
+  // message the adapter already turned into { id, username }.
+  function resolveInvitee(raw) {
+    const wanted = String(raw || '').trim();
+    if (!wanted) return null;
+    const byUsername = wanted.startsWith('@')
+      ? q('SELECT id, username, first_name FROM users WHERE lower(username)=lower(?)', wanted.slice(1))
+      : null;
+    if (byUsername) return { ...byUsername, name: byUsername.first_name };
+    if (/^\d+$/.test(wanted)) {
+      const byId = q('SELECT id, username, first_name FROM users WHERE id=?', Number(wanted));
+      if (byId) return { ...byId, name: byId.first_name };
+    }
+    return null;
+  }
 
   // Every reply is built from the catalogue in the reader's language.
   function currentGame(userId) {
@@ -284,6 +312,84 @@ export function createCommands({ domain, botUsername, notify = () => Promise.res
           t('bot.inviteAlt', { token: game.invite_token }),
         ].join('\n'),
       };
+    },
+
+    // /add — the organiser names somebody instead of sending a link. The person
+    // becomes a member only after pressing Accept in their own chat with the bot.
+    add(userId, user, args) {
+      const t = tr(userId);
+      const { game, error } = requireGame(userId);
+      if (error) return reply(error);
+      if (game.owner_id !== userId) return { text: t('bot.inviteOwnerOnly') };
+      if (game.started) return { text: t('bot.inviteStarted') };
+      const raw = args.join(' ').trim();
+      if (!raw) {
+        return {
+          text: t('bot.invitePrompt', { name: escapeHtml(game.name) }),
+          keyboard: [[{ text: t('bot.invitesButton'), callback_data: 'iv:' + game.id }]],
+        };
+      }
+      const target = resolveInvitee(raw);
+      if (!target) return { text: t('bot.inviteNotKnown', { bot: botUsername }) };
+      try {
+        inviteMember(game.id, userId, target.id);
+      } catch (err) { return failFor(userId)(err); }
+      // Tell the invitee; if Telegram refuses (never opened the bot), say so.
+      const invite = {
+        text: [
+          t2(target.id)('bot.invitedBy', { name: escapeHtml(game.name) }),
+          '',
+          t2(target.id)('bot.invitedByHint', { organiser: escapeHtml(user.name) }),
+        ].join('\n'),
+        keyboard: inviteKeyboard(target.id, game.id),
+      };
+      domainNotify(target.id, invite.text, invite.keyboard).catch(() => {});
+      return { text: t('bot.inviteSent', { name: escapeHtml(target.name || ('@' + target.username)) }) };
+    },
+
+    // /invites — the organiser sees and withdraws outstanding invitations.
+    invites(userId) {
+      const t = tr(userId);
+      const { game, error } = requireGame(userId);
+      if (error) return reply(error);
+      if (game.owner_id !== userId) return { text: t('bot.inviteOwnerOnly') };
+      const rows = all("SELECT i.invitee_id, u.first_name FROM invites i JOIN users u ON u.id=i.invitee_id WHERE i.group_id=? ORDER BY i.created_at", game.id);
+      if (rows.length === 0) return { text: [t('bot.invitesTitle'), '', t('bot.invitesEmpty'), t('bot.invitesHint')].join('\n') };
+      return {
+        text: [
+          t('bot.invitesTitle'),
+          ...rows.map(row => `• ${escapeHtml(row.first_name)}`),
+          '',
+          t('bot.invitesHint'),
+        ].join('\n'),
+        keyboard: [[{ text: t('bot.addButton'), callback_data: 'ad:' + game.id }]],
+      };
+    },
+
+    // /accept and /decline also work from a forwarded invitation.
+    accept(userId, user, args) {
+      const t = tr(userId);
+      const gameId = Number(args[0]);
+      const pending = invitesFor(userId);
+      const target = gameId ? pending.find(row => row.group_id === gameId) : pending[0];
+      if (!target) return { text: t('bot.inviteGone') };
+      try {
+        const result = acceptInvite(target.group_id, userId, user.name);
+        setState(userId, { gameId: result.game.id });
+        return { text: t('bot.inviteAccepted', { name: escapeHtml(result.game.name) }), keyboard: openButton(t('bot.buttons.openApp'), 'group_' + result.game.id) };
+      } catch (err) { return failFor(userId)(err); }
+    },
+
+    decline(userId, user, args) {
+      const t = tr(userId);
+      const gameId = Number(args[0]);
+      const pending = invitesFor(userId);
+      const target = gameId ? pending.find(row => row.group_id === gameId) : pending[0];
+      if (!target) return { text: t('bot.inviteGone') };
+      try {
+        declineInvite(target.group_id, userId);
+      } catch (err) { return failFor(userId)(err); }
+      return { text: t('bot.inviteDeclined', { name: escapeHtml(target.group_name) }) };
     },
 
     wish(userId, user, args) {
@@ -606,6 +712,14 @@ export function createCommands({ domain, botUsername, notify = () => Promise.res
       } catch (err) { return failFor(user.id)(err); }
       return gameCard(findGame(game.id), user.id);
     }
+    match = /^iv:(\d+)$/.exec(payload);
+    if (match) return handlers.invites(user.id);
+    match = /^ad:(\d+)$/.exec(payload);
+    if (match) return handlers.add(user.id, user, []);
+    match = /^ia:(\d+)$/.exec(payload);
+    if (match) return handlers.accept(user.id, user, [match[1]]);
+    match = /^id:(\d+)$/.exec(payload);
+    if (match) return handlers.decline(user.id, user, [match[1]]);
     match = /^r:(\d+)$/.exec(payload);
     if (match) return handlers.remind(user.id);
     match = /^x:(\d+)$/.exec(payload);

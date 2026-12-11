@@ -39,7 +39,7 @@ export function createDomain({ db, q, all, run, now = () => Date.now() }) {
 
   function membersOf(gameId) {
     return all(
-      'SELECT u.id, u.username, m.name, m.wish, m.recipient_id FROM members m JOIN users u ON u.id=m.user_id WHERE m.group_id=? ORDER BY m.rowid',
+      'SELECT u.id, u.username, m.name, m.wish, m.recipient_id, (m.avatar IS NOT NULL) AS has_avatar FROM members m JOIN users u ON u.id=m.user_id WHERE m.group_id=? ORDER BY m.rowid',
       gameId,
     );
   }
@@ -64,6 +64,16 @@ export function createDomain({ db, q, all, run, now = () => Date.now() }) {
     const mine = members.find(member => member.id === userId);
     const recipient = mine?.recipient_id ? members.find(member => member.id === mine.recipient_id) || null : null;
     const exclusions = all('SELECT user_id, excluded_user_id FROM exclusions WHERE group_id=?', game.id);
+    // Count only actions this member can take now; never expose another
+    // participant's pending work in this personalised group view.
+    const pending = q(`SELECT
+      COALESCE(SUM(CASE WHEN kind='riddle' AND status='pending' AND to_id=? THEN 1 ELSE 0 END),0) AS riddles,
+      COALESCE(SUM(CASE WHEN kind='taunt' AND status='pending' AND to_id=? THEN 1 ELSE 0 END),0) AS taunts,
+      COALESCE(SUM(CASE WHEN kind='fight' AND ((status='pending' AND to_id=?) OR
+        (status='active' AND json_extract(data,'$.turn_id')=?)) THEN 1 ELSE 0 END),0) AS fights
+      FROM activities WHERE group_id=? AND (from_id=? OR to_id=?)`,
+      userId, userId, userId, userId, game.id, userId, userId);
+    const activity_pending = { ...pending, total: pending.riddles + pending.taunts + pending.fights };
     return {
       id: game.id,
       name: game.name,
@@ -75,9 +85,18 @@ export function createDomain({ db, q, all, run, now = () => Date.now() }) {
       deadline_at: game.deadline_at ?? null,
       drawn_at: game.drawn_at ?? null,
       wishes_filled: members.filter(member => member.wish).length,
-      members: members.map(({ id, username, name, wish }) => ({ id, username, name, wish })),
+      activity_pending,
+      members: members.map(({ id, username, name, wish, has_avatar }) => ({ id, username, name, wish, has_avatar: !!has_avatar })),
       exclusions: exclusions.map(({ user_id, excluded_user_id }) => ({ user_id, excluded_user_id })),
-      recipient: recipient || null,
+      // The recipient is rebuilt field by field: echoing the member row would
+      // leak `recipient_id` (and the whole draw) back to its owner.
+      recipient: recipient
+        ? { id: recipient.id, username: recipient.username, name: recipient.name, wish: recipient.wish, has_avatar: !!recipient.has_avatar }
+        : null,
+      chat_id: game.chat_id ?? null,
+      chat_title: game.chat_title ?? null,
+      pending_invites: all('SELECT invitee_id, inviter_id FROM invites WHERE group_id=?', game.id)
+        .map(({ invitee_id, inviter_id }) => ({ invitee_id, inviter_id })),
     };
   }
 
@@ -130,10 +149,12 @@ export function createDomain({ db, q, all, run, now = () => Date.now() }) {
     try {
       run('DELETE FROM exclusions WHERE group_id=? AND (user_id=? OR excluded_user_id=?)', gameId, userId, userId);
       run('DELETE FROM reminders WHERE group_id=? AND user_id=?', gameId, userId);
+      run('DELETE FROM invites WHERE group_id=? AND (inviter_id=? OR invitee_id=?)', gameId, userId, userId);
       run('DELETE FROM members WHERE group_id=? AND user_id=?', gameId, userId);
       if (remaining.length === 0) {
         run('DELETE FROM minigame_players WHERE round_id IN (SELECT id FROM minigame_rounds WHERE group_id=?)', gameId);
         run('DELETE FROM minigame_rounds WHERE group_id=?', gameId);
+        run('DELETE FROM invites WHERE group_id=?', gameId);
         run('DELETE FROM reminders WHERE group_id=?', gameId);
         run('DELETE FROM groups WHERE id=?', gameId);
         db.exec('COMMIT');
@@ -177,6 +198,7 @@ export function createDomain({ db, q, all, run, now = () => Date.now() }) {
     db.exec('BEGIN IMMEDIATE');
     try {
       run('DELETE FROM exclusions WHERE group_id=? AND (user_id=? OR excluded_user_id=?)', gameId, targetUserId, targetUserId);
+      run('DELETE FROM invites WHERE group_id=? AND invitee_id=?', gameId, targetUserId);
       run('DELETE FROM members WHERE group_id=? AND user_id=?', gameId, targetUserId);
       db.exec('COMMIT');
     } catch (err) {
@@ -303,6 +325,9 @@ export function createDomain({ db, q, all, run, now = () => Date.now() }) {
     try {
       const changed = run('UPDATE groups SET started=1, drawn_at=? WHERE id=? AND started=0', nowSec(), gameId);
       if (changed.changes !== 1) throw domainError(409, 'alreadyStarted');
+      // Outstanding invitations die with the draw: there is no place left for a
+      // new member, and a stale Accept button must not look promising.
+      run('DELETE FROM invites WHERE group_id=?', gameId);
       assignCycle(gameId, order);
       db.exec('COMMIT');
     } catch (err) {
@@ -458,6 +483,123 @@ export function createDomain({ db, q, all, run, now = () => Date.now() }) {
     return findGame(gameId);
   }
 
+  // --- Invitations (adding people to a game, with their consent) --------------
+  // An organiser may name somebody directly instead of sending a link. The named
+  // person becomes a member only after accepting; until then the invitation sits
+  // in the invites table and can be withdrawn or refused.
+  function inviteMember(gameId, inviterId, inviteeId) {
+    const game = findGame(gameId);
+    if (!game) throw domainError(404, 'groupNotFound');
+    requireOwner(game, inviterId);
+    if (game.started) throw domainError(409, 'inviteAfterDraw');
+    if (Number(inviteeId) === Number(inviterId)) throw domainError(400, 'inviteSelf');
+    // The invitee must have used the bot at least once: Telegram does not let a
+    // bot message somebody who has never opened it.
+    const known = q('SELECT id FROM users WHERE id=?', inviteeId);
+    if (!known) throw domainError(404, 'inviteeUnknown');
+    if (memberOf(gameId, inviteeId)) throw domainError(409, 'alreadyMember');
+    run('INSERT INTO invites(group_id,inviter_id,invitee_id,created_at) VALUES(?,?,?,?) ON CONFLICT(group_id,invitee_id) DO UPDATE SET inviter_id=excluded.inviter_id, created_at=excluded.created_at',
+      gameId, inviterId, inviteeId, nowSec());
+    return findGame(gameId);
+  }
+
+  function withdrawInvite(gameId, inviterId, inviteeId) {
+    const game = findGame(gameId);
+    if (!game) throw domainError(404, 'groupNotFound');
+    requireOwner(game, inviterId);
+    run('DELETE FROM invites WHERE group_id=? AND invitee_id=?', gameId, inviteeId);
+    return findGame(gameId);
+  }
+
+  // What is pending for one person, newest first: the bot shows these as a list
+  // of "Accept / Decline" buttons.
+  function invitesFor(userId) {
+    return all(
+      `SELECT i.group_id, i.inviter_id, i.created_at, g.name AS group_name, g.started AS group_started,
+              g.chat_id, u.first_name AS inviter_name, u.username AS inviter_username
+       FROM invites i
+       JOIN groups g ON g.id = i.group_id
+       JOIN users u ON u.id = i.inviter_id
+       WHERE i.invitee_id = ?
+       ORDER BY i.created_at DESC, i.group_id DESC`,
+      userId,
+    );
+  }
+
+  function pendingInvite(gameId, userId) {
+    return q('SELECT * FROM invites WHERE group_id=? AND invitee_id=?', gameId, userId);
+  }
+
+  // acceptInvite — the invitee's own action. The game may have started or lost
+  // the invitation meanwhile, and both are reported instead of silently working.
+  function acceptInvite(gameId, userId, displayName) {
+    const game = findGame(gameId);
+    if (!game) throw domainError(404, 'groupNotFound');
+    const invite = pendingInvite(gameId, userId);
+    if (!invite) throw domainError(404, 'inviteNotFound');
+    if (game.started) throw domainError(409, 'alreadyStarted');
+    if (memberOf(gameId, userId)) {
+      run('DELETE FROM invites WHERE group_id=? AND invitee_id=?', gameId, userId);
+      return { game, joined: false };
+    }
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      addMember(gameId, userId, displayName);
+      run('DELETE FROM invites WHERE group_id=? AND invitee_id=?', gameId, userId);
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+    return { game: findGame(gameId), joined: true };
+  }
+
+  function declineInvite(gameId, userId) {
+    const invite = pendingInvite(gameId, userId);
+    if (!invite) throw domainError(404, 'inviteNotFound');
+    run('DELETE FROM invites WHERE group_id=? AND invitee_id=?', gameId, userId);
+    return { game: findGame(gameId) };
+  }
+
+  // Refusing an offer must also silence any stale button: a decline leaves no
+  // trace, so pressing Accept afterwards simply reports a missing invitation.
+
+  // --- Chat-bound games ------------------------------------------------------
+  // A game started in a Telegram group is tied to that chat; its members are
+  // people of that chat, which keeps recipients from leaking outside it.
+  function attachChat(gameId, chatId, chatTitle) {
+    const game = findGame(gameId);
+    if (!game) throw domainError(404, 'groupNotFound');
+    // A chat holds at most one game: two of them would make "the game of this
+    // chat" ambiguous, and a draw would target the wrong one.
+    const taken = gameForChat(chatId);
+    if (taken && taken.id !== game.id) throw domainError(409, 'chatBusy', { name: taken.name });
+    if (game.chat_id === null || game.chat_id === undefined) {
+      run('UPDATE groups SET chat_id=?, chat_title=? WHERE id=?', Number(chatId), String(chatTitle || '').slice(0, 128), gameId);
+    } else if (Number(game.chat_id) !== Number(chatId)) {
+      throw domainError(409, 'gameInOtherChat');
+    }
+    return findGame(gameId);
+  }
+
+  function gameForChat(chatId) {
+    return q('SELECT * FROM groups WHERE chat_id=? ORDER BY id DESC LIMIT 1', Number(chatId));
+  }
+
+  function gamesForChat(chatId) {
+    return all('SELECT * FROM groups WHERE chat_id=? ORDER BY id DESC', Number(chatId));
+  }
+
+  // A chat-bound game only accepts people who are actually in that chat. The
+  // caller passes the ids it can observe (Telegram does not list members), so an
+  // empty list is treated as "not verified" rather than "reject everybody".
+  function assertChatMember(game, userId, knownChatMembers = null) {
+    if (!game.chat_id) return true;
+    if (!Array.isArray(knownChatMembers) || knownChatMembers.length === 0) return true;
+    if (!knownChatMembers.map(Number).includes(Number(userId))) throw domainError(403, 'notInChat');
+    return true;
+  }
+
   function joinByToken(userId, displayName, token) {
     const game = q('SELECT * FROM groups WHERE invite_token=?', String(token || '').slice(0, 64));
     if (!game) throw domainError(404, 'invalidInvite');
@@ -486,6 +628,8 @@ export function createDomain({ db, q, all, run, now = () => Date.now() }) {
     q, all,
     findGame, memberOf, membersOf, gamesOf, groupFor, groupView,
     createGame, joinByToken, updateProfile, addMember,
+    inviteMember, withdrawInvite, invitesFor, pendingInvite, acceptInvite, declineInvite,
+    attachChat, gameForChat, gamesForChat, assertChatMember,
     leave, kick, resolveMember,
     updateDetails, requireOwner,
     draw, redraw, shuffledCycle,
