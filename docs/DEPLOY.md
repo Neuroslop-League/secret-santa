@@ -40,7 +40,16 @@ HTTPS-адрес, поэтому сначала нужно развернуть 
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Neuroslop-League/secret-santa/main/install.sh \
-  | sudo bash -s -- --domain santa.example.com --bot-username my_santa_bot
+  | sudo bash
+```
+
+Скрипт спросит домен, username бота, токен (ввод не отображается) и, при
+желании, e-mail для Let's Encrypt. Вопросы читаются из `/dev/tty`, поэтому
+`curl … | sudo bash` работает как обычно — главное, чтобы сессия была
+интерактивной. Параметры можно передать и флагами, тогда вопросов не будет:
+
+```bash
+curl -fsSL …/install.sh | sudo bash -s -- --domain santa.io --bot-username my_bot
 ```
 
 Тот же скрипт работает и из клона:
@@ -48,8 +57,12 @@ curl -fsSL https://raw.githubusercontent.com/Neuroslop-League/secret-santa/main/
 ```bash
 git clone https://github.com/Neuroslop-League/secret-santa.git
 cd secret-santa
-sudo ./install.sh --domain santa.example.com --bot-username my_santa_bot
+sudo ./install.sh
 ```
+
+После установки откройте новый терминал (или `exec bash`): `sudo bash` из
+конвейера читает скрипт из stdin, поэтому в исходной сессии пропадёт подсказка
+shell.
 
 `install.sh` — обёртка: он ставит `git`/`curl`, кладёт токен в
 `/etc/secret-santa/bot-token` (а не в аргументы командной строки, где его видно
