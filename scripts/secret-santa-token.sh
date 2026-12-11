@@ -40,6 +40,17 @@ fi
 # shellcheck source=deploy/lib.sh
 . "$LIB"
 
+# Self-check: if the file is truncated or HTML (wrong URL, proxy error page),
+# say so instead of failing on a "command not found" further down.
+if ! declare -F read_state >/dev/null 2>&1; then
+  printf '%s\n' \
+    'Ошибка: lib.sh загрузился не полностью — похоже, скачалась не та ссылка.' \
+    'Скачайте заново (одна строка, файл .sh в конце):' \
+    '  curl -fsSL https://raw.githubusercontent.com/Neuroslop-League/secret-santa/main/scripts/secret-santa-token.sh | sudo bash' >&2
+  exit 1
+fi
+
+
 usage() {
   cat <<'USAGE'
 Secret Santa — смена токена бота.

@@ -360,5 +360,11 @@ else
   bad 'token command has a syntax error'
 fi
 
+if grep -q 'lib.sh загрузился не полностью' scripts/secret-santa-token.sh; then
+  ok 'a truncated download is reported clearly'
+else
+  bad 'a truncated download fails with a cryptic error'
+fi
+
 if [ "$fail" -eq 0 ]; then printf '\nAll deployment checks passed.\n'; else printf '\nSome checks failed.\n'; fi
 exit "$fail"
