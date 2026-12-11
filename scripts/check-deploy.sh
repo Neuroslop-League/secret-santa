@@ -140,5 +140,34 @@ else
   done
 fi
 
+step 'node download verification'
+# The installer must name the downloaded archive exactly as SHASUMS256.txt does:
+# downloading it as node.tar.xz made every checksum check fail.
+tmp_node=$(mktemp -d)
+printf 'archive' > "$tmp_node/node-v24.24.0-linux-x64.tar.xz"
+digest=$(cd "$tmp_node" && sha256sum node-v24.24.0-linux-x64.tar.xz | cut -d' ' -f1)
+printf '%s  node-v24.24.0-linux-x64.tar.xz\n' "$digest" > "$tmp_node/SHASUMS256.txt"
+
+series=node-v24.24.0-linux-x64.tar.xz
+expected=$(grep -E "[[:space:]]${series//./\\.}\$" "$tmp_node/SHASUMS256.txt" | head -1 | cut -d' ' -f1)
+actual=$(cd "$tmp_node" && sha256sum "$series" | cut -d' ' -f1)
+if [ "$expected" = "$actual" ]; then ok 'checksum lookup matches the archive name'; else bad "checksum lookup returned '$expected' vs '$actual'"; fi
+
+# A tampered archive must not pass.
+printf 'tampered' > "$tmp_node/$series"
+if [ "$(cd "$tmp_node" && sha256sum "$series" | cut -d' ' -f1)" = "$expected" ]; then
+  bad 'a modified archive verified successfully'
+else
+  ok 'a modified archive fails verification'
+fi
+
+# The installer must not fetch the archive under a name SHASUMS does not use.
+if grep -q 'node\.tar\.xz' deploy/install.sh; then
+  bad 'install.sh downloads the archive as node.tar.xz'
+else
+  ok 'install.sh keeps the release file name'
+fi
+rm -rf "$tmp_node"
+
 if [ "$fail" -eq 0 ]; then printf '\nAll deployment checks passed.\n'; else printf '\nSome checks failed.\n'; fi
 exit "$fail"
