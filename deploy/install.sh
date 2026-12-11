@@ -406,7 +406,8 @@ if [ "$TLS_MODE" != none ] && [ "$SKIP_NGINX" = 0 ] && [ -z "$CERT_PATH" ]; then
   if ! resolvable_by_public_dns "$DOMAIN"; then
     die "DNS: $DOMAIN не разрешается. Создайте A-запись, дождитесь распространения и запустите установку снова. См. docs/DEPLOY.md"
   else
-    resolved=$(getent ahosts "$DOMAIN" | awk 'NR==1{print $1}')
+    # read -r: no subprocess, so this works with a minimal PATH.
+    read -r resolved _ < <(getent ahosts "$DOMAIN") || resolved=''
     if [ -n "$EXPECTED_IP" ] && ! dns_matches_ip "$DOMAIN" "$EXPECTED_IP"; then
       die "$DOMAIN не указывает на $EXPECTED_IP. Исправьте DNS или уберите --expected-ip."
     fi

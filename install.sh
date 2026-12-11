@@ -92,46 +92,76 @@ if [ -z "$BOT_TOKEN" ] && [ -r "$TOKEN_FILE" ]; then
 fi
 
 # --- Интерактивные вопросы ---------------------------------------------------
-# В curl | bash терминала нет: там аргументы обязательны, иначе понятная ошибка.
+# Главный режим — «curl … | sudo bash»: stdin занят самим скриптом, поэтому
+# вопросы задаются в /dev/tty. Если терминала нет вовсе, аргументы обязательны.
+TTY_IN=''
+detect_tty() {
+  TTY_IN=''
+  if [ -t 0 ]; then
+    TTY_IN=/dev/stdin
+  elif (: > /dev/tty) 2>/dev/null; then
+    TTY_IN=/dev/tty
+  fi
+}
+detect_tty
+
+# ask <prompt> [secret] — печатает ответ, не добавляя перевода строки.
 ask() {
-  local prompt=$1 value=''
-  [ -t 0 ] || return 0
-  printf '%s' "$prompt" >&2
-  IFS= read -r value || value=''
+  local prompt=$1 secret=${2:-} value=''
+  [ -n "$TTY_IN" ] || return 0
+  if [ -n "$secret" ]; then
+    printf '%s' "$prompt" >&2
+    IFS= read -rs value < "$TTY_IN" || value=''
+    printf '\n' >&2
+  else
+    printf '%s' "$prompt" >&2
+    IFS= read -r value < "$TTY_IN" || value=''
+  fi
   printf '%s' "$value"
 }
 
-ask_required() {
-  local var=$1 prompt=$2 value
-  eval "value=\${$var}"
-  [ -n "$value" ] || value=$(ask "$prompt")
-  if [ -z "$value" ]; then
-    die "Не задан обязательный параметр ($prompt). Передайте его флагом — см. --help"
-  fi
-  eval "$var=\$value"
-  ARGS+=("$(printf '%s' "$prompt" | sed 's/[: ].*//')" "$value")
+# Спрашиваем по кругу, пока не дадут непустой ответ.
+ask_until() {
+  local prompt=$1 secret=${2:-} value=''
+  while [ -z "$value" ]; do
+    value=$(ask "$prompt" "$secret")
+    value=${value#"${value%%[![:space:]]*}"}
+    value=${value%"${value##*[![:space:]]}"}
+    if [ -z "$value" ]; then
+      if [ -z "$TTY_IN" ]; then
+        die "Не задан обязательный параметр. Передайте его флагом — см. --help"
+      fi
+      warn 'Пустой ответ — попробуйте снова.'
+    fi
+  done
+  printf '%s' "$value"
 }
 
 if [ -z "$DOMAIN" ]; then
-  DOMAIN=$(ask 'Домен (например santa.example.com): ')
-  [ -n "$DOMAIN" ] && ARGS+=(--domain "$DOMAIN")
+  DOMAIN=$(ask_until 'Домен (например santa.example.com): ')
 fi
 if [ -z "$BOT_USERNAME" ]; then
-  BOT_USERNAME=$(ask 'Username бота без @: ')
-  [ -n "$BOT_USERNAME" ] && ARGS+=(--bot-username "$BOT_USERNAME")
+  BOT_USERNAME=$(ask_until 'Username бота без @: ')
 fi
 if [ -z "$BOT_TOKEN" ]; then
-  if [ -t 0 ]; then
-    printf 'Токен бота от @BotFather (ввод не отображается): ' >&2
-    IFS= read -rs BOT_TOKEN || BOT_TOKEN=''
-    printf '\n' >&2
-  fi
-  [ -n "$BOT_TOKEN" ] && ARGS+=(--bot-token "$BOT_TOKEN")
+  BOT_TOKEN=$(ask_until 'Токен бота от @BotFather (ввод не отображается): ' secret)
 fi
-if [ -z "$ACME_EMAIL" ] && [ -t 0 ]; then
+if [ -z "$ACME_EMAIL" ]; then
+  # Необязательно: пустой ответ — нормально.
   ACME_EMAIL=$(ask "E-mail для Let's Encrypt (можно пропустить): ")
-  [ -n "$ACME_EMAIL" ] && ARGS+=(--email "$ACME_EMAIL")
 fi
+
+# Значения из вопросов добавляем в аргументы: переданные флагами уже в ARGS.
+arg_has() {
+  local needle=$1 prev
+  for prev in "${ARGS[@]+"${ARGS[@]}"}"; do
+    [ "$prev" = "$needle" ] && return 0
+  done
+  return 1
+}
+arg_has --domain || ARGS+=(--domain "$DOMAIN")
+arg_has --bot-username || ARGS+=(--bot-username "$BOT_USERNAME")
+arg_has --email || { [ -z "$ACME_EMAIL" ] || ARGS+=(--email "$ACME_EMAIL"); }
 
 [ -n "$DOMAIN" ]       || die 'Не указан домен: --domain santa.example.com'
 [ -n "$BOT_USERNAME" ] || die 'Не указан username бота: --bot-username my_bot'
@@ -192,7 +222,7 @@ if [ "$ASSUME_YES" = 0 ] && [ "$DRY_RUN" = 0 ] && [ -t 0 ]; then
   log ''
   answer=$(ask 'Продолжить? [y/N]: ')
   case $answer in
-    y|Y|yes|да|д) ;;
+    y|Y|yes|YES|Yes|да|Да|д|Д) ;;
     *) log 'Отменено.'; exit 1 ;;
   esac
 fi
@@ -240,7 +270,10 @@ if [ "$DRY_RUN" = 1 ]; then
 fi
 
 log ''
-log 'Готово. Осталось два шага в Telegram:'
+log 'Готово. Откройте новый терминал или выполните exec bash, чтобы вернуть'
+log 'подсказку shell.'
+log ''
+log 'Осталось два шага в Telegram:'
 log '  1. @BotFather → /mybots → бот → Bot Settings → Configure Mini App → Enable Mini App'
 log "     URL мини-приложения: https://$DOMAIN"
 log '  2. Откройте бота, отправьте /start и создайте тестовую игру.'

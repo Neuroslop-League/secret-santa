@@ -84,9 +84,11 @@ ip_is_private() {
 
 dns_matches_ip() {
   local host=$1 expected=$2 addr
-  for addr in $(getent ahosts "$host" 2>/dev/null | awk '{print $1}'); do
+  # Bash builtins only: awk is not guaranteed on a minimal image.
+  local line
+  while read -r addr _; do
     [ "$addr" = "$expected" ] && return 0
-  done
+  done < <(getent ahosts "$host" 2>/dev/null)
   return 1
 }
 
@@ -153,8 +155,16 @@ render_nginx_config() {
   # nginx changed its HTTP/2 syntax in 1.25.1. Detect the installed version so
   # that both Debian 12 (1.22) and newer releases accept the generated file.
   local http2_listen='' http2_directive=''
-  if command -v nginx >/dev/null 2>&1 && \
-     [ "$(nginx -v 2>&1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 | awk -F. '{print ($1*10000)+($2*100)+$3}')" -ge 12501 ]; then
+  local nginx_version=''
+  if command -v nginx >/dev/null 2>&1; then
+    nginx_version=$(nginx -v 2>&1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)
+  fi
+  # Compare major/minor/minor as integers without awk.
+  local v_major=0 v_minor=0 v_patch=0
+  if [ -n "$nginx_version" ]; then
+    IFS=. read -r v_major v_minor v_patch <<< "$nginx_version"
+  fi
+  if [ "$((v_major * 10000 + v_minor * 100 + v_patch))" -ge 12501 ] 2>/dev/null; then
     http2_directive='    http2 on;'
   else
     http2_listen=' http2'
