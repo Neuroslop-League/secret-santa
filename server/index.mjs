@@ -632,14 +632,27 @@ async function poll() {
 if (polling) {
   // Telegram keeps one command menu per language; register both so the menu
   // matches the client's interface language instead of always being Russian.
-  for (const locale of LOCALES) {
-    telegram('setMyCommands', {
-      commands: botCommands(locale),
-      language_code: locale,
-    })
-      .then(() => console.log(`Bot commands registered (${locale}): ${botCommands(locale).length}`))
-      .catch(e => console.error('setMyCommands failed:', e.message));
-  }
+  // A single transient timeout must not leave one language's menu stale until
+  // the next restart, so retry a few times with a short backoff.
+  const registerCommands = async (locale, attempts = 4) => {
+    for (let attempt = 1; attempt <= attempts; attempt += 1) {
+      try {
+        await telegram('setMyCommands', {
+          commands: botCommands(locale),
+          language_code: locale,
+        });
+        console.log(`Bot commands registered (${locale}): ${botCommands(locale).length}`);
+        return;
+      } catch (e) {
+        if (attempt === attempts) {
+          console.error(`setMyCommands (${locale}) failed:`, e.message);
+          return;
+        }
+        await new Promise(resolve => setTimeout(resolve, attempt * 2000));
+      }
+    }
+  };
+  for (const locale of LOCALES) registerCommands(locale);
   poll();
 }
 
