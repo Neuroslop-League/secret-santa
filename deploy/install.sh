@@ -296,6 +296,10 @@ if [ "$DRY_RUN" = 1 ]; then
 else
   # The service only needs server/, public/ and the release metadata
   # (scripts/ and deploy/) that keeps auto-update and uninstall working.
+  # The copy is made over the checkout, never next to it: files must either be
+  # tracked or absent, otherwise the next `git checkout` refuses to run with
+  # "untracked working tree files would be overwritten".
+  # shellcheck disable=SC2086
   rsync -a --delete \
     --exclude '.git/' --exclude '.env' --exclude 'data/' --exclude 'node_modules/' \
     --exclude 'tests/' --exclude 'docs/' --exclude '.github/' \
@@ -305,23 +309,32 @@ else
   chmod -R u=rwX,go=rX "$APP_DIR"
 
   # Turn APP_DIR into the Git checkout that secret-santa-update() updates.
-  git -C "$APP_DIR" init --quiet
+  if [ ! -d "$APP_DIR/.git" ]; then
+    git -C "$APP_DIR" init --quiet
+  fi
   if git -C "$APP_DIR" remote get-url origin >/dev/null 2>&1; then
     git -C "$APP_DIR" remote set-url origin "$ORIGIN_URL"
   else
     git -C "$APP_DIR" remote add origin "$ORIGIN_URL"
   fi
+  # Record the copied tree BEFORE fetching: a shallow install has no remote ref
+  # yet, and leaving the files untracked would make the next checkout fail.
+  git -C "$APP_DIR" -c user.name='Secret Santa installer' \
+    -c user.email='installer@localhost' add -A
+  if ! git -C "$APP_DIR" rev-parse --verify HEAD >/dev/null 2>&1; then
+    git -C "$APP_DIR" -c user.name='Secret Santa installer' \
+      -c user.email='installer@localhost' commit --quiet --allow-empty \
+      -m "Install snapshot ${SOURCE_COMMIT:-unknown}"
+  fi
+
   # Best effort: bring the history in so the first self-update is a fast-forward.
-  git -C "$APP_DIR" fetch --quiet origin 2>/dev/null || log 'Внимание: не удалось получить историю из origin; первое автообновление сделает это.'
-  if git -C "$APP_DIR" cat-file -e "${SOURCE_COMMIT}^{commit}" 2>/dev/null; then
-    git -C "$APP_DIR" checkout --quiet --detach "$SOURCE_COMMIT"
-  else
-    # Fall back to a local snapshot commit so that "git diff" stays clean and
-    # the next update can check out the remote commit over it.
-    git -C "$APP_DIR" -c user.name='Secret Santa installer' \
-      -c user.email='installer@localhost' add -A
-    git -C "$APP_DIR" -c user.name='Secret Santa installer' \
-      -c user.email='installer@localhost' commit --quiet -m "Install snapshot $SOURCE_COMMIT"
+  git -C "$APP_DIR" fetch --quiet origin 2>/dev/null \
+    || log 'Внимание: не удалось получить историю из origin; первое автообновление сделает это.'
+  if [ -n "$SOURCE_COMMIT" ] && git -C "$APP_DIR" cat-file -e "${SOURCE_COMMIT}^{commit}" 2>/dev/null; then
+    # The tree is already committed, so this checkout can only move files aside,
+    # never collide with untracked ones.
+    git -C "$APP_DIR" checkout --quiet --detach "$SOURCE_COMMIT" \
+      || log 'Внимание: не удалось переключиться на установленный коммит; остаётся снимок.'
   fi
   log "Установлен коммит: $(git -C "$APP_DIR" rev-parse --short HEAD)"
 fi
