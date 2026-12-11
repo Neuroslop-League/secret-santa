@@ -39,7 +39,7 @@ export function createDomain({ db, q, all, run, now = () => Date.now() }) {
 
   function membersOf(gameId) {
     return all(
-      'SELECT u.id, u.username, m.name, m.wish, m.recipient_id FROM members m JOIN users u ON u.id=m.user_id WHERE m.group_id=? ORDER BY m.rowid',
+      'SELECT u.id, u.username, m.name, m.wish, m.recipient_id, (m.avatar IS NOT NULL) AS has_avatar FROM members m JOIN users u ON u.id=m.user_id WHERE m.group_id=? ORDER BY m.rowid',
       gameId,
     );
   }
@@ -64,6 +64,16 @@ export function createDomain({ db, q, all, run, now = () => Date.now() }) {
     const mine = members.find(member => member.id === userId);
     const recipient = mine?.recipient_id ? members.find(member => member.id === mine.recipient_id) || null : null;
     const exclusions = all('SELECT user_id, excluded_user_id FROM exclusions WHERE group_id=?', game.id);
+    // Count only actions this member can take now; never expose another
+    // participant's pending work in this personalised group view.
+    const pending = q(`SELECT
+      COALESCE(SUM(CASE WHEN kind='riddle' AND status='pending' AND to_id=? THEN 1 ELSE 0 END),0) AS riddles,
+      COALESCE(SUM(CASE WHEN kind='taunt' AND status='pending' AND to_id=? THEN 1 ELSE 0 END),0) AS taunts,
+      COALESCE(SUM(CASE WHEN kind='fight' AND ((status='pending' AND to_id=?) OR
+        (status='active' AND json_extract(data,'$.turn_id')=?)) THEN 1 ELSE 0 END),0) AS fights
+      FROM activities WHERE group_id=? AND (from_id=? OR to_id=?)`,
+      userId, userId, userId, userId, game.id, userId, userId);
+    const activity_pending = { ...pending, total: pending.riddles + pending.taunts + pending.fights };
     return {
       id: game.id,
       name: game.name,
@@ -75,9 +85,14 @@ export function createDomain({ db, q, all, run, now = () => Date.now() }) {
       deadline_at: game.deadline_at ?? null,
       drawn_at: game.drawn_at ?? null,
       wishes_filled: members.filter(member => member.wish).length,
-      members: members.map(({ id, username, name, wish }) => ({ id, username, name, wish })),
+      activity_pending,
+      members: members.map(({ id, username, name, wish, has_avatar }) => ({ id, username, name, wish, has_avatar: !!has_avatar })),
       exclusions: exclusions.map(({ user_id, excluded_user_id }) => ({ user_id, excluded_user_id })),
-      recipient: recipient || null,
+      // The recipient is rebuilt field by field: echoing the member row would
+      // leak `recipient_id` (and the whole draw) back to its owner.
+      recipient: recipient
+        ? { id: recipient.id, username: recipient.username, name: recipient.name, wish: recipient.wish, has_avatar: !!recipient.has_avatar }
+        : null,
       chat_id: game.chat_id ?? null,
       chat_title: game.chat_title ?? null,
       pending_invites: all('SELECT invitee_id, inviter_id FROM invites WHERE group_id=?', game.id)

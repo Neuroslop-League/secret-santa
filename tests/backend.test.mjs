@@ -101,6 +101,19 @@ test('authentication, membership and private draw', async () => {
   assert.equal((await api('/groups/join', 4, 'POST', { token: invite }))[0], 409);
 });
 
+test('one user can create multiple independent games', async () => {
+  const [, first] = await api('/groups', 99001, 'POST', { name: 'Семья' });
+  const [, second] = await api('/groups', 99001, 'POST', { name: 'Друзья' });
+  assert.notEqual(first.id, second.id);
+  const [status, games] = await api('/groups', 99001);
+  assert.equal(status, 200);
+  assert.deepEqual(new Set(games.map(game => game.name)), new Set(['Семья', 'Друзья']));
+  await api(`/groups/${second.id}/me`, 99001, 'PATCH', { name: 'Другое имя' });
+  const [, unchanged] = await api(`/groups/${first.id}`, 99001);
+  assert.equal(unchanged.name, 'Семья');
+  assert.notEqual(unchanged.members[0].name, 'Другое имя');
+});
+
 test('game details: budget and deadline are owner-only and validated', async () => {
   const [, g] = await api('/groups', 10, 'POST', { name: 'Офис' });
   assert.equal((await api(`/groups/${g.id}`, 11, 'PATCH', { budget: '500' }))[0], 404);
@@ -390,4 +403,56 @@ test('declining and listing pending invitations works through the API', async ()
   // And the person is still not a member.
   const [gameStatus] = await api(`/groups/${id}`, 131);
   assert.equal(gameStatus, 404);
+});
+
+test('avatars are scoped to a game, bounded and removable', async () => {
+  const [, group] = await api('/groups', 8801, 'POST', { name: 'Avatars' });
+  await api('/groups/join', 8802, 'POST', { token: group.invite_token });
+  const path = `/api/groups/${group.id}/me/avatar`;
+  const image = Buffer.from('ffd8ffc0000b080001000101011100ffda0008010100003f0001ffd9', 'hex');
+  const request = (user, method, bytes, type = 'image/jpeg') => fetch(base + path, { method, headers: { 'X-Telegram-Init-Data': auth(user), 'content-type': type }, body: bytes });
+  assert.equal((await request(8803, 'POST', image)).status, 404);
+  assert.equal((await request(8801, 'POST', image, 'image/svg+xml')).status, 415);
+  assert.equal((await request(8801, 'POST', Buffer.from('<svg></svg>'))).status, 400);
+  assert.equal((await request(8801, 'POST', Buffer.alloc(256 * 1024 + 1))).status, 413);
+  assert.equal((await api(`/groups/${group.id}/draw`, 8801, 'POST', {}))[0], 200);
+  const uploaded = await request(8801, 'POST', image);
+  assert.equal(uploaded.status, 200);
+  const uploadedView = await uploaded.json();
+  assert.equal(uploadedView.recipient.id, 8802);
+  assert.ok(uploadedView.members.every(member => !('recipient_id' in member)));
+  assert.ok(!('recipient_id' in uploadedView.recipient));
+  const [, view] = await api(`/groups/${group.id}`, 8802);
+  assert.equal(view.members.find(m => m.id === 8801).has_avatar, true);
+  const url = `${base}/api/groups/${group.id}/members/8801/avatar`;
+  assert.equal((await fetch(url, { headers: { 'X-Telegram-Init-Data': auth(8803) } })).status, 404);
+  const photo = await fetch(url, { headers: { 'X-Telegram-Init-Data': auth(8802) } });
+  assert.equal(photo.headers.get('content-type'), 'image/jpeg');
+  assert.deepEqual(Buffer.from(await photo.arrayBuffer()), image);
+  const deleted = await request(8801, 'DELETE');
+  assert.equal(deleted.status, 200);
+  const deletedView = await deleted.json();
+  assert.equal(deletedView.recipient.id, 8802);
+  assert.ok(deletedView.members.every(member => !('recipient_id' in member)));
+  assert.ok(!('recipient_id' in deletedView.recipient));
+  assert.equal((await fetch(url, { headers: { 'X-Telegram-Init-Data': auth(8802) } })).status, 404);
+});
+
+test('group API exposes only the caller’s pending mini-game actions', async () => {
+ const [, group] = await api('/groups', 9501, 'POST', { name: 'Pending' });
+ await api('/groups/join', 9502, 'POST', { token: group.invite_token });
+ const route=`/groups/${group.id}/activities`;
+ assert.equal((await api(route,9501,'POST',{action:'taunt_create',to_id:9502}))[0],200);
+ const [,sender]=await api(`/groups/${group.id}`,9501);
+ const [,receiver]=await api(`/groups/${group.id}`,9502);
+ assert.equal(sender.activity_pending.total,0);
+ assert.deepEqual(receiver.activity_pending,{riddles:0,taunts:1,fights:0,total:1});
+ const [,groups]=await api('/groups',9502);
+ assert.equal(groups.find(x=>x.id===group.id).activity_pending.taunts,1);
+ assert.equal((await api(`/groups/${group.id}`,9503))[0],404);
+ const [,state]=await api(route,9502);
+ await api(route,9502,'POST',{action:'taunt_decline',id:state.taunts[0].id});
+ const [,updated]=await api(`/groups/${group.id}`,9502);
+ assert.equal(updated.activity_pending.total,0);
+
 });

@@ -159,6 +159,8 @@ test('an existing database is migrated in place without losing data', async () =
   assert.equal(game.budget, '');
   assert.equal(game.deadline_at, null);
   assert.equal(handle.q('SELECT wish FROM members WHERE group_id=1').wish, 'Плед');
+  assert.ok(handle.all('PRAGMA table_info(members)').some(column => column.name === 'avatar'));
+  assert.equal(handle.q('SELECT avatar FROM members WHERE group_id=1').avatar, null);
   // Re-running the migration is a no-op.
   migrate(handle.db);
   handle.close();

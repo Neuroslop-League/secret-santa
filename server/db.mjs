@@ -77,6 +77,20 @@ CREATE TABLE IF NOT EXISTS invites(
 );
 CREATE INDEX IF NOT EXISTS invites_invitee ON invites(invitee_id);
 CREATE INDEX IF NOT EXISTS invites_group ON invites(group_id);
+CREATE TABLE IF NOT EXISTS activity_accounts(
+  group_id INTEGER NOT NULL, user_id INTEGER NOT NULL, balance INTEGER NOT NULL DEFAULT 0,
+  tree_level INTEGER NOT NULL DEFAULT 1,
+  PRIMARY KEY(group_id,user_id),
+  FOREIGN KEY(group_id,user_id) REFERENCES members(group_id,user_id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS activities(
+  id INTEGER PRIMARY KEY, group_id INTEGER NOT NULL,
+  kind TEXT NOT NULL, from_id INTEGER NOT NULL, to_id INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending', data TEXT NOT NULL DEFAULT '{}', created_at INTEGER NOT NULL,
+  FOREIGN KEY(group_id,from_id) REFERENCES members(group_id,user_id) ON DELETE CASCADE,
+  FOREIGN KEY(group_id,to_id) REFERENCES members(group_id,user_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS activities_group ON activities(group_id,id);
 CREATE INDEX IF NOT EXISTS members_user ON members(user_id);
 CREATE INDEX IF NOT EXISTS minigame_rounds_group ON minigame_rounds(group_id);
 CREATE INDEX IF NOT EXISTS minigame_players_user ON minigame_players(user_id);
@@ -90,6 +104,7 @@ const ADDED_COLUMNS = [
   // chat only. NULL means the game lives in private chats / the Mini App.
   ['groups', 'chat_id', 'INTEGER'],
   ['groups', 'chat_title', 'TEXT'],
+  ['members', 'avatar', 'BLOB'],
   ['groups', 'budget', "TEXT NOT NULL DEFAULT ''"],
   ['groups', 'deadline_at', 'INTEGER'],
   ['groups', 'drawn_at', 'INTEGER'],

@@ -9,6 +9,8 @@ import { createMiniGames } from './minigames.mjs';
 import { createChatbot, parseGroupCommand } from './groupchat.mjs';
 import { translator, resolveLocale, translate, LOCALES } from './i18n.mjs';
 import { startReminderTimer } from './reminders.mjs';
+import { validAvatarJpeg } from './avatar.mjs';
+import { createActivities } from './activities.mjs';
 
 const token = process.env.BOT_TOKEN;
 const appUrl = process.env.APP_URL?.replace(/\/$/, '');
@@ -20,6 +22,7 @@ if (!appUrl.startsWith('https://') && process.env.NODE_ENV === 'production') thr
 const dbPath = process.env.DATABASE_PATH || './data/santa.sqlite';
 const { db, q, all, run, close: closeDb } = await openDatabase(dbPath);
 const domain = createDomain({ db, q, all, run });
+const activities = createActivities({ db, q, all, run });
 // The mini-game engine is wired up empty on purpose: games are registered here
 // once they exist (see docs/ARCHITECTURE.md), and the API surface below already
 // works for them.
@@ -167,6 +170,46 @@ async function handleApi(req, res, path) {
     throw error(429, 'api.rateLimited');
   }
 
+  // Images are scoped to a game and served only to authenticated members.
+  const avatarMatch = path.match(/^\/api\/groups\/(\d+)\/(?:me\/avatar|members\/(\d+)\/avatar)$/);
+  if (avatarMatch) {
+    const groupId = Number(avatarMatch[1]);
+    try { domain.groupFor(groupId, uid); } catch { throw error(404, 'api.notFound'); }
+    const memberId = avatarMatch[2] ? Number(avatarMatch[2]) : uid;
+    if (avatarMatch[2] && req.method === 'GET') {
+      const row = q('SELECT avatar FROM members WHERE group_id=? AND user_id=?', groupId, memberId);
+      if (!row?.avatar) throw error(404, 'api.notFound');
+      res.writeHead(200, { 'Content-Type': 'image/jpeg', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, no-store', 'Content-Security-Policy': "default-src 'none'; sandbox" });
+      return res.end(Buffer.from(row.avatar));
+    }
+    if (!avatarMatch[2] && req.method === 'DELETE') {
+      run('UPDATE members SET avatar=NULL WHERE group_id=? AND user_id=?', groupId, uid);
+      return json(res, 200, domain.groupView(domain.groupFor(groupId, uid), uid));
+    }
+    if (!avatarMatch[2] && req.method === 'POST') {
+      if ((req.headers['content-type'] || '').toLowerCase().split(';')[0].trim() !== 'image/jpeg') throw error(415, 'api.avatarFormat');
+      const bytes = await new Promise((resolveBody, rejectBody) => {
+        const chunks = []; let size = 0, rejected = false;
+        req.on('data', chunk => {
+          if (rejected) return;
+          size += chunk.length;
+          if (size > 256 * 1024) {
+            rejected = true;
+            chunks.length = 0;
+            rejectBody(error(413, 'api.payloadTooLarge'));
+          } else chunks.push(chunk);
+        });
+        req.on('end', () => { if (!rejected) resolveBody(Buffer.concat(chunks, size)); });
+        req.on('error', rejectBody);
+      });
+      if (!validAvatarJpeg(bytes)) throw error(400, 'api.avatarInvalid');
+      try { domain.groupFor(groupId, uid); } catch { throw error(404, 'api.notFound'); }
+      run('UPDATE members SET avatar=? WHERE group_id=? AND user_id=?', bytes, groupId, uid);
+      return json(res, 200, domain.groupView(domain.groupFor(groupId, uid), uid));
+    }
+    throw error(405, 'api.unsupportedMethod');
+  }
+
   let body = {};
   if (['POST', 'PATCH', 'PUT', 'DELETE'].includes(req.method)) {
     let raw = '';
@@ -193,7 +236,13 @@ async function handleApi(req, res, path) {
   });
   let out;
 
-  if (path === '/api/me' && req.method === 'GET') {
+  const activitiesMatch = path.match(/^\/api\/groups\/(\d+)\/activities$/);
+  if (activitiesMatch) {
+    const id = Number(activitiesMatch[1]);
+    if (req.method === 'GET') out = activities.view(id, uid, res.locale);
+    else if (req.method === 'POST') out = activities.act(id, uid, body, res.locale);
+    else throw error(405, 'api.unsupportedMethod');
+  } else if (path === '/api/me' && req.method === 'GET') {
     out = {
       id: uid,
       username: u.username || null,
@@ -349,7 +398,7 @@ const CSP = [
   "default-src 'self'",
   "script-src 'self' https://telegram.org",
   "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data:",
+  "img-src 'self' data: blob:",
   "connect-src 'self'",
   "frame-ancestors https://web.telegram.org https://*.telegram.org",
   "base-uri 'none'",
