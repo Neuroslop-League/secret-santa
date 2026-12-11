@@ -271,5 +271,36 @@ else
   bad 'container image would break with a loopback bind'
 fi
 
+step 'bot token validation'
+# A wrong token used to mean a healthy site and a silent bot, discovered only by
+# messaging the bot. The installer must check it up front and report the state.
+if bash -c '. deploy/lib.sh; [ "$(telegram_token_state not-a-token)" = invalid ]'; then
+  ok 'telegram_token_state rejects a malformed token'
+else
+  bad 'telegram_token_state does not reject a malformed token'
+fi
+if grep -q 'telegram_token_state' deploy/install.sh; then
+  ok 'installer validates the token before installing'
+else
+  bad 'installer never validates the token'
+fi
+if grep -q 'Telegram отклонил токен бота' deploy/install.sh; then
+  ok 'a rejected token stops the install with a clear message'
+else
+  bad 'a rejected token is not reported'
+fi
+# healthz must expose the bot state, otherwise "site up, bot dead" is invisible.
+if grep -q 'bot: health.bot' server/index.mjs; then
+  ok 'healthz reports the bot state'
+else
+  bad 'healthz cannot tell a dead bot from a working one'
+fi
+# The prompt must never look frozen: hidden input confirms what was read.
+if grep -q 'принято, символов' install.sh; then
+  ok 'hidden token prompt confirms the input'
+else
+  bad 'hidden token prompt gives no feedback'
+fi
+
 if [ "$fail" -eq 0 ]; then printf '\nAll deployment checks passed.\n'; else printf '\nSome checks failed.\n'; fi
 exit "$fail"

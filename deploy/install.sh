@@ -198,6 +198,22 @@ case "$TLS_MODE:$APP_URL" in
   auto:http://*) TLS_MODE=none; log 'APP_URL использует HTTP — TLS отключён.' ;;
 esac
 
+# Validate the token before touching the system: a wrong one produces a healthy
+# site with a silent bot, which is the hardest failure to notice.
+if [ "$DRY_RUN" = 1 ]; then
+  log '[dry-run] проверил бы токен бота через Telegram getMe'
+else
+  token_state=$(telegram_token_state "$BOT_TOKEN")
+  case $token_state in
+    ok) log 'Токен бота принят Telegram.' ;;
+    unauthorized)
+      die 'Telegram отклонил токен бота. Возьмите актуальный у @BotFather (/mybots → API Token) и запустите снова.' ;;
+    invalid)
+      die 'Токен бота не похож на токен (ожидается «123456789:AA...»). Проверьте значение и запустите снова.' ;;
+    *) log 'Внимание: не удалось проверить токен — нет связи с api.telegram.org. Проверю позже.' ;;
+  esac
+fi
+
 log "  Домен:           $DOMAIN"
 log "  Публичный URL:   $APP_URL"
 log "  Код:             $APP_DIR"
@@ -448,6 +464,14 @@ if [ "$DRY_RUN" = 0 ]; then
     die "Служба не отвечает на /healthz. Смотрите: journalctl -u $SERVICE_NAME -n 100 --no-pager"
   fi
   log 'Служба запущена и отвечает на /healthz.'
+  # /healthz reports whether getUpdates already reached Telegram.
+  bot_state=$(curl -fsS --max-time 10 "http://127.0.0.1:$APP_PORT/healthz" 2>/dev/null || true)
+  case $bot_state in
+    *'"bot":"ok"'*) log 'Бот на связи с Telegram: команды обрабатываются.' ;;
+    *'"bot":"error"'*)
+      warn 'Сайт работает, но бот не отвечает Telegram. Журнал: journalctl -u secret-santa -n 50 --no-pager' ;;
+    *) log 'Бот ещё подключается к Telegram — это нормально в первые секунды.' ;;
+  esac
 fi
 
 # --- 7. TLS -------------------------------------------------------------------

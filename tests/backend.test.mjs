@@ -67,6 +67,9 @@ test('health endpoint keeps its shape and reports runtime state', async () => {
   assert.ok(body.uptime >= 0);
   assert.equal(body.polling, false);
   assert.equal(body.last_poll_at, null);
+  // A healthy site must not pretend the bot works: polling off says "off".
+  assert.equal(body.bot, 'off');
+  assert.equal(body.bot_error, null);
 });
 
 test('authentication, membership and private draw', async () => {

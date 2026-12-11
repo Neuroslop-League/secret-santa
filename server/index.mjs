@@ -439,7 +439,15 @@ async function serveStatic(req, res, path) {
 
 // --- Liveness ---------------------------------------------------------------
 const startedAt = Date.now();
-const health = { polling: process.env.BOT_POLLING !== 'false', lastPollAt: null };
+// bot: 'ok' once getUpdates succeeds, 'error' when Telegram rejects the token,
+// 'off' when polling is disabled. Without it a dead token looks like a healthy
+// site and nobody notices that the bot never answers.
+const health = {
+  polling: process.env.BOT_POLLING !== 'false',
+  lastPollAt: null,
+  bot: process.env.BOT_POLLING !== 'false' ? 'unknown' : 'off',
+  botError: null,
+};
 
 const server = createServer(async (req, res) => {
   // Language of the current request, filled in by handleApi after auth so the
@@ -455,6 +463,8 @@ const server = createServer(async (req, res) => {
         uptime: Math.floor((Date.now() - startedAt) / 1000),
         polling: health.polling,
         last_poll_at: health.lastPollAt,
+        bot: health.bot,
+        bot_error: health.botError,
       });
     }
     if (path.startsWith('/api/')) return await handleApi(req, res, path);
@@ -586,6 +596,11 @@ async function poll() {
       });
       const payload = await res.json();
       if (!payload.ok) throw new Error(`Telegram getUpdates: ${payload.description}`);
+      if (health.bot !== 'ok') {
+        health.bot = 'ok';
+        health.botError = null;
+        console.log('Бот на связи: getUpdates отвечает Telegram.');
+      }
       for (const update of payload.result) {
         offset = update.update_id + 1;
         await handleUpdate(update).catch(e => console.error('Update handling failed:', e.message));
@@ -593,7 +608,15 @@ async function poll() {
     } catch (e) {
       // A shutdown aborts the long poll on purpose; that is not an error.
       if (!polling || e.name === 'AbortError') break;
-      console.error('Telegram polling:', e.message);
+      health.bot = 'error';
+      health.botError = e.message;
+      // 401 means the token is wrong or was revoked: no amount of retrying
+      // fixes that, and the operator needs to be told once, clearly.
+      if (/401|Unauthorized/i.test(e.message)) {
+        console.error('Токен бота отклонён Telegram (401 Unauthorized). Проверьте токен в /etc/secret-santa/bot-token и в /etc/secret-santa/secret-santa.env, затем: systemctl restart secret-santa');
+      } else {
+        console.error('Telegram polling:', e.message);
+      }
       await new Promise(r => setTimeout(r, 3000));
     }
   }
