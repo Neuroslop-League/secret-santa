@@ -33,7 +33,16 @@ env_file_get() {
   [ -r "$file" ] || return 1
   while IFS= read -r line || [ -n "$line" ]; do
     case $line in
-      "$key="*) value=${line#"$key="}; printf '%s' "${value%\"}"; printf '%s' "${value#\"}"; printf '\n'; return 0 ;;
+      "$key="*)
+        value=${line#"$key="}
+        value=${value%$'\r'}                       # tolerate CRLF files
+        case $value in
+          \"*\") value=${value#\"} ; value=${value%\"} ;;   # strip one pair of quotes
+          \'*\') value=${value#\'} ; value=${value%\'} ;;
+        esac
+        printf '%s\n' "$value"
+        return 0
+        ;;
     esac
   done < "$file"
   return 1
@@ -86,6 +95,7 @@ email_valid() { [[ $1 =~ ^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$ ]]; }
 # wait_health URL TIMEOUT_SECONDS
 wait_health() {
   local url=$1 timeout=${2:-30} i
+  case $timeout in ''|*[!0-9]*) timeout=30 ;; esac
   for ((i = 0; i < timeout; i++)); do
     if curl -fsS -m 3 -o /dev/null "$url" 2>/dev/null; then return 0; fi
     sleep 1
@@ -181,7 +191,10 @@ render_nginx_config() {
 ensure_nginx_http_for_acme() {
   local tpl=${TEMPLATE_DIR:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/nginx" && pwd)}
   local avail=/etc/nginx/sites-available enabled=/etc/nginx/sites-enabled
-  sed -e "s|@DOMAIN@|$DOMAIN|g" -e "s|@ACME_ROOT@|$WEBROOT|g" \
+  local esc_domain esc_root
+  esc_domain=$(printf '%s' "$DOMAIN" | sed -e 's/[\\&|]/\\&/g')
+  esc_root=$(printf '%s' "$WEBROOT" | sed -e 's/[\\&|]/\\&/g')
+  sed -e "s|@DOMAIN@|$esc_domain|g" -e "s|@ACME_ROOT@|$esc_root|g" \
     "$tpl/acme-http.conf" > "$avail/secret-santa-http"
   ln -sfn "$avail/secret-santa-http" "$enabled/secret-santa-http"
   nginx -t || die 'nginx configuration test failed before ACME.'

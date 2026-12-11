@@ -120,11 +120,18 @@ log '  ======================='
 log ''
 
 [ "$(id -u)" -eq 0 ] || die 'Run as root: sudo ./deploy/install.sh --help'
+
+# One deployment task at a time. Without this an installer racing the update
+# timer can rewrite /etc and the checkout simultaneously; the shared lock is the
+# same one the update and backup scripts take.
+acquire_lock
 [ -f "$SCRIPT_DIR/../server/index.mjs" ] || die "Run deploy/install.sh from the repository checkout."
 
 # Allow running the installer from a copy inside the deployed tree as well.
 if ! git -C "$SCRIPT_DIR/.." rev-parse --verify HEAD >/dev/null 2>&1; then
-  die "The installer must run from a Git checkout so automatic updates can be set up."
+  # A tarball install still works: the code is copied and committed as a
+  # snapshot, and the first self-update fetches the real history.
+  warn 'Исходники не в Git-репозитории: ставлю снимок, автообновление подтянет историю при первом запуске.'
 fi
 
 if [ -z "$BOT_TOKEN" ] && [ -f "$STATE_DIR/bot-token" ]; then
@@ -220,7 +227,9 @@ install_node() {
   series=$(curl -fsSL "$base/" | grep -oE "node-v24\.[0-9]+\.[0-9]+-linux-${arch}\.tar\.xz" | head -1) || true
   [ -n "$series" ] || die 'Could not find a Node.js 24 release. Install Node.js 24+ manually and re-run.'
   tmp=$(mktemp -d)
-  trap 'rm -rf "$tmp"' RETURN
+  # Clean up on every exit path: a RETURN trap inside a function is skipped when
+  # die() ends the script.
+  trap 'rm -rf "$tmp"' EXIT
   curl -fsSL -o "$tmp/node.tar.xz" "$base/$series"
   curl -fsSL -o "$tmp/SHASUMS256.txt" "$base/SHASUMS256.txt"
   ( cd "$tmp" && grep " $series\$" SHASUMS256.txt | sha256sum -c - ) \
@@ -229,6 +238,8 @@ install_node() {
   rm -rf /usr/local/lib/nodejs
   install -d -m 0755 /usr/local/lib/nodejs
   mv "$tmp/node-v24."* /usr/local/lib/nodejs/
+  trap - EXIT
+  rm -rf "$tmp"
   ln -sfn /usr/local/lib/nodejs/node-v24.*/bin/node /usr/local/bin/node
   ln -sfn /usr/local/lib/nodejs/node-v24.*/bin/npm /usr/local/bin/npm
 }
@@ -259,7 +270,7 @@ run install -d -m 0750 -o root -g root "$STATE_DIR"
 # Base directory for the app code; the release itself lives in APP_DIR.
 run install -d -m 0755 -o root -g root "$APP_DIR"
 
-SOURCE_COMMIT=$(git -C "$SCRIPT_DIR/.." rev-parse HEAD)
+SOURCE_COMMIT=$(git -C "$SCRIPT_DIR/.." rev-parse HEAD 2>/dev/null || echo '')
 ORIGIN_URL=$(git -C "$SCRIPT_DIR/.." remote get-url origin 2>/dev/null || echo 'https://github.com/Neuroslop-League/secret-santa.git')
 
 say_step "Код в $APP_DIR"
@@ -319,6 +330,8 @@ else
   } > "$ENV_FILE"
   chmod 0600 "$ENV_FILE"
   chown root:root "$ENV_FILE"
+  # Losing the alert chat id would silently stop security notifications.
+  [ -n "$previous_chat" ] || warn "TELEGRAM_ADMIN_CHAT_ID не задан: алерты об обновлениях и бэкапах отправляться не будут. Добавьте его в $ENV_FILE и перезапустите службу."
   # Remembering the token lets a re-run omit --bot-token.
   printf '%s\n' "$BOT_TOKEN" > "$STATE_DIR/bot-token"
   chmod 0600 "$STATE_DIR/bot-token"
@@ -388,9 +401,9 @@ case $TLS_MODE in
 esac
 
 if [ "$TLS_MODE" != none ] && [ "$SKIP_NGINX" = 0 ] && [ -z "$CERT_PATH" ]; then
-  if [ "$DRY_RUN" = 1 ]; then
-    log "[dry-run] запросил бы сертификат Let's Encrypt для $DOMAIN"
-  elif ! resolvable_by_public_dns "$DOMAIN"; then
+  # The DNS checks run in a dry run too: they are read-only, and catching a wrong
+  # A record before the real install is the whole point of rehearsing it.
+  if ! resolvable_by_public_dns "$DOMAIN"; then
     die "DNS: $DOMAIN не разрешается. Создайте A-запись, дождитесь распространения и запустите установку снова. См. docs/DEPLOY.md"
   else
     resolved=$(getent ahosts "$DOMAIN" | awk 'NR==1{print $1}')
@@ -400,7 +413,11 @@ if [ "$TLS_MODE" != none ] && [ "$SKIP_NGINX" = 0 ] && [ -z "$CERT_PATH" ]; then
     if ip_is_private "$resolved"; then
       die "$DOMAIN указывает на приватный адрес ($resolved); Let's Encrypt не сможет проверить домен. Используйте --tls manual или --tls none."
     fi
-    if [ "$TLS_MODE" = acme-webroot ]; then
+    if [ "$DRY_RUN" = 1 ]; then
+      log "[dry-run] запросил бы сертификат Let's Encrypt для $DOMAIN (DNS и IP проверены)"
+      CERT_PATH=/etc/letsencrypt/live/$DOMAIN/fullchain.pem
+      KEY_PATH=/etc/letsencrypt/live/$DOMAIN/privkey.pem
+    elif [ "$TLS_MODE" = acme-webroot ]; then
       install -d -m 0755 "$WEBROOT"
       ensure_nginx_http_for_acme
       obtain_certificate webroot
@@ -413,8 +430,10 @@ if [ "$TLS_MODE" != none ] && [ "$SKIP_NGINX" = 0 ] && [ -z "$CERT_PATH" ]; then
     fi
     CERT_PATH=/etc/letsencrypt/live/$DOMAIN/fullchain.pem
     KEY_PATH=/etc/letsencrypt/live/$DOMAIN/privkey.pem
-    [ -r "$CERT_PATH" ] || die "certbot завершился, но $CERT_PATH отсутствует. Смотрите /var/log/letsencrypt/letsencrypt.log"
-    log 'Сертификат получен.'
+    if [ "$DRY_RUN" = 0 ]; then
+      [ -r "$CERT_PATH" ] || die "certbot завершился, но $CERT_PATH отсутствует. Смотрите /var/log/letsencrypt/letsencrypt.log"
+      log 'Сертификат получен.'
+    fi
   fi
 fi
 
